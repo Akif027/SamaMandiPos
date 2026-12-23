@@ -1,0 +1,47 @@
+{
+  "..\\node_modules\\jspdf\\dist\\jspdf.es.min.js -> canvg": {
+    "id": 3167,
+    "files": [
+      "static/chunks/bc98253f.ec375334cc792f81.js",
+      "static/chunks/902.0b90d5844bed5b9d.js"
+    ]
+  },
+  "..\\node_modules\\jspdf\\dist\\jspdf.es.min.js -> dompurify": {
+    "id": 91992,
+    "files": [
+      "static/chunks/992.1e20e610f75ffc2e.js"
+    ]
+  },
+  "..\\node_modules\\jspdf\\dist\\jspdf.es.min.js -> html2canvas": {
+    "id": 82201,
+    "files": [
+      "static/chunks/ad2866b8.8df90f687a7bdf79.js"
+    ]
+  },
+  "..\\node_modules\\next\\dist\\client\\index.js -> ../pages/_app": {
+    "id": 41966,
+    "files": [
+      "static/chunks/966.83c76036c0a8ff77.js"
+    ]
+  },
+  "..\\node_modules\\next\\dist\\client\\index.js -> ../pages/_error": {
+    "id": 3899,
+    "files": [
+      "static/chunks/899.b630575cb00841a2.js"
+    ]
+  },
+  "lib\\salesPdf.ts -> jspdf": {
+    "id": 18831,
+    "files": [
+      "static/chunks/2f0b94e8.7e2e6bbc3f117955.js",
+      "static/chunks/164f4fb6.8276d70b7828a171.js",
+      "static/chunks/856.13cc70096322fe21.js"
+    ]
+  },
+  "lib\\salesPdf.ts -> jspdf-autotable": {
+    "id": 13280,
+    "files": [
+      "static/chunks/280.ceb94a5a4a63e610.js"
+    ]
+  }
+}

@@ -1,0 +1,50 @@
+import type { Role } from "./types";
+
+export const ALL_ROLES: Role[] = ["OWNER", "MANAGER", "WAITER", "CASHIER"];
+
+export function canManage(role: string) {
+  return role === "OWNER" || role === "MANAGER";
+}
+
+export function canManageStaff(role: string) {
+  return role === "OWNER";
+}
+
+export function canEditMenu(role: string) {
+  return role === "OWNER" || role === "MANAGER";
+}
+
+export function canViewInventory(role: string) {
+  return role === "OWNER" || role === "MANAGER";
+}
+
+export function canViewReports(role: string) {
+  return role === "OWNER" || role === "MANAGER" || role === "CASHIER";
+}
+
+export function canUsePos(role: string) {
+  return ALL_ROLES.includes(role as Role);
+}
+
+export function canUseKitchen(role: string) {
+  return ALL_ROLES.includes(role as Role);
+}
+
+export function navForRole(role: string) {
+  return [
+    { href: "/pos", label: "POS", show: canUsePos(role) },
+    { href: "/menu", label: "Menu", show: canEditMenu(role) },
+    { href: "/kitchen", label: "Kitchen", show: canUseKitchen(role) },
+    { href: "/inventory", label: "Inventory", show: canViewInventory(role) },
+    { href: "/reports", label: "Reports", show: canViewReports(role) },
+    { href: "/settings", label: "Settings", show: canManage(role) },
+  ].filter((item) => item.show);
+}
+
+export function normalizePhone(input: string) {
+  const digits = input.replace(/\D/g, "");
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
+  if (input.trim().startsWith("+") && digits.length >= 10) return `+${digits}`;
+  return digits ? `+${digits}` : "";
+}

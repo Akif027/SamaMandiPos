@@ -1,0 +1,1016 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  addItemsToCloudOrder,
+  cloudOutletReady,
+  createCloudOrder,
+  loadCloudMenu,
+  removeCloudOrderItem,
+  settleCloudOrder,
+  subscribeCloudFloor,
+  type CloudCategory,
+  type CloudMenuItem,
+  type CloudOrder,
+  type FloorArea,
+} from "./lib/pos";
+import { isFirebaseConfigured } from "./lib/firebase";
+import { loginWithPhonePin } from "./lib/staff";
+import {
+  clearSession,
+  loadSession,
+  saveSession,
+  type MobileSession,
+} from "./lib/session";
+import {
+  printBillFromPhone,
+  printKitchenFromPhone,
+} from "./lib/printService";
+import { loadPrinterSettings, printerLabel } from "./lib/printerSettings";
+import { PrinterSettings } from "./PrinterSettings";
+import { getSource } from "./lib/sources";
+import "./App.css";
+
+type CartLine = {
+  key: string;
+  menuItemId: string;
+  variantId?: string;
+  name: string;
+  source?: string | null;
+  variantName?: string;
+  unitPrice: number;
+  quantity: number;
+};
+
+const DEFAULT_PACKAGING = "10";
+
+type Screen =
+  | { name: "login" }
+  | { name: "floor" }
+  | { name: "printers" }
+  | {
+      name: "order";
+      tableId: string;
+      tableName: string;
+      orderId?: string;
+    }
+  | { name: "takeaway" };
+
+function money(n: number) {
+  return `₹${Number(n || 0).toFixed(0)}`;
+}
+
+function SourceTag({ source }: { source?: string | null }) {
+  const { name, color } = getSource(source);
+  return (
+    <em className="source-tag" style={{ backgroundColor: color }}>
+      {name}
+    </em>
+  );
+}
+
+function applyOrderToFloor(
+  areas: FloorArea[],
+  order: CloudOrder,
+  tableId: string,
+  tableName: string
+): FloorArea[] {
+  return areas.map((area) => ({
+    ...area,
+    tables: area.tables.map((table) => {
+      if (table.id !== tableId) return table;
+      return {
+        ...table,
+        name: tableName || table.name,
+        status: "OCCUPIED",
+        orders: [
+          {
+            id: order.id,
+            total: order.total,
+            status: order.status,
+            orderNumber: order.orderNumber,
+            tokenNumber: order.tokenNumber,
+            type: order.type,
+            discount: order.discount,
+            customerName: order.customerName,
+            customerPhone: order.customerPhone,
+            items: order.items,
+          },
+        ],
+      };
+    }),
+  }));
+}
+
+function clearTableOnFloor(areas: FloorArea[], tableId: string): FloorArea[] {
+  return areas.map((area) => ({
+    ...area,
+    tables: area.tables.map((table) =>
+      table.id === tableId
+        ? { ...table, status: "FREE", orders: [] }
+        : table
+    ),
+  }));
+}
+
+export default function App() {
+  const [session, setSession] = useState<MobileSession | null>(() =>
+    loadSession()
+  );
+  const [screen, setScreen] = useState<Screen>(() =>
+    loadSession() ? { name: "floor" } : { name: "login" }
+  );
+  const [phone, setPhone] = useState("");
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [outletReady, setOutletReady] = useState<boolean | null>(null);
+  const [areas, setAreas] = useState<FloorArea[]>([]);
+  const [menu, setMenu] = useState<CloudCategory[]>([]);
+  const [categoryId, setCategoryId] = useState<string>("");
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [order, setOrder] = useState<CloudOrder | null>(null);
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [packagingInput, setPackagingInput] = useState(DEFAULT_PACKAGING);
+  const [message, setMessage] = useState("");
+  const [floorSyncAt, setFloorSyncAt] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured()) {
+      setOutletReady(false);
+      return;
+    }
+    void cloudOutletReady()
+      .then(setOutletReady)
+      .catch(() => setOutletReady(false));
+  }, []);
+
+  // Keep ONE floor listener for the whole session — do not tear down on screen changes
+  useEffect(() => {
+    if (!session) return;
+    const unsub = subscribeCloudFloor(
+      (next) => {
+        setAreas(next);
+        setFloorSyncAt(Date.now());
+        setError((prev) =>
+          prev.toLowerCase().includes("firestore") ||
+          prev.toLowerCase().includes("permission") ||
+          prev.toLowerCase().includes("listener")
+            ? ""
+            : prev
+        );
+      },
+      (err) => setError(`Live sync: ${err.message}`)
+    );
+    if (!unsub) {
+      setError("Could not start Firebase floor listener");
+    }
+    return () => unsub?.();
+  }, [session]);
+
+  useEffect(() => {
+    if (!session || (screen.name !== "order" && screen.name !== "takeaway")) {
+      return;
+    }
+    void loadCloudMenu()
+      .then((cats) => {
+        setMenu(cats);
+        setCategoryId((prev) => prev || cats[0]?.id || "");
+      })
+      .catch((err) =>
+        setError(err instanceof Error ? err.message : "Menu load failed")
+      );
+  }, [session, screen.name]);
+
+  const openTableId = screen.name === "order" ? screen.tableId : null;
+  const openTableName = screen.name === "order" ? screen.tableName : "";
+  const openOrderId = screen.name === "order" ? screen.orderId : undefined;
+
+  // When Firebase floor updates, refresh the open order panel from live data
+  useEffect(() => {
+    if (!openTableId) return;
+    const table = areas
+      .flatMap((a) => a.tables)
+      .find((t) => t.id === openTableId);
+    const running = table?.orders?.[0];
+    if (!running) return;
+
+    setOrder({
+      id: running.id,
+      orderNumber: running.orderNumber,
+      tokenNumber: running.tokenNumber,
+      type: (running.type as "DINE_IN" | "TAKEAWAY") || "DINE_IN",
+      status: running.status,
+      tableId: openTableId,
+      tableName: openTableName,
+      customerName: running.customerName,
+      customerPhone: running.customerPhone,
+      subtotal: running.items.reduce((s, i) => s + i.lineTotal, 0),
+      discount: running.discount || 0,
+      taxAmount: 0,
+      packagingFee: 0,
+      total: running.total,
+      items: running.items,
+      updatedAt: Date.now(),
+    });
+
+    if (openOrderId !== running.id) {
+      setScreen({
+        name: "order",
+        tableId: openTableId,
+        tableName: openTableName,
+        orderId: running.id,
+      });
+    }
+  }, [areas, openTableId, openTableName, openOrderId]);
+
+  const items = useMemo(() => {
+    const cat = menu.find((c) => c.id === categoryId) || menu[0];
+    return cat?.items || [];
+  }, [menu, categoryId]);
+
+  const cartTotal = cart.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
+  const packaging =
+    screen.name === "takeaway" ? Math.max(0, Number(packagingInput) || 0) : 0;
+  const billTotal = order
+    ? Math.max(0, order.subtotal - (order.discount || 0)) + packaging
+    : 0;
+
+  async function onLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      if (!isFirebaseConfigured()) {
+        throw new Error("Firebase keys missing in this APK build");
+      }
+      const ready = await cloudOutletReady();
+      setOutletReady(ready);
+      if (!ready) {
+        throw new Error(
+          "Outlet not uploaded yet. On PC open Settings → Upload outlet to Firebase"
+        );
+      }
+      const staff = await loginWithPhonePin(phone, pin);
+      const next = saveSession(staff);
+      setSession(next);
+      setScreen({ name: "floor" });
+      setPin("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Login failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function logout() {
+    clearSession();
+    setSession(null);
+    setCart([]);
+    setOrder(null);
+    setAreas([]);
+    setScreen({ name: "login" });
+  }
+
+  function openTable(table: FloorArea["tables"][number]) {
+    setCart([]);
+    setMessage("");
+    setError("");
+    const running = table.orders[0];
+    if (running) {
+      setOrder({
+        id: running.id,
+        orderNumber: running.orderNumber,
+        tokenNumber: running.tokenNumber,
+        type: (running.type as "DINE_IN" | "TAKEAWAY") || "DINE_IN",
+        status: running.status,
+        tableId: table.id,
+        tableName: table.name,
+        customerName: running.customerName,
+        customerPhone: running.customerPhone,
+        subtotal: running.items.reduce((s, i) => s + i.lineTotal, 0),
+        discount: running.discount || 0,
+        taxAmount: 0,
+        packagingFee: 0,
+        total: running.total,
+        items: running.items,
+      });
+    } else {
+      setOrder(null);
+    }
+    setScreen({
+      name: "order",
+      tableId: table.id,
+      tableName: table.name,
+      orderId: running?.id,
+    });
+  }
+
+  function addItem(item: CloudMenuItem, variantId?: string) {
+    // Tapping the item itself means its first size, so the KOT always shows a size
+    const variant =
+      item.variants.find((v) => v.id === variantId) || item.variants[0];
+    const unitPrice = item.basePrice + (variant?.priceDelta || 0);
+    const key = `${item.id}:${variant?.id || ""}`;
+    setCart((prev) => {
+      const existing = prev.find((l) => l.key === key);
+      if (existing) {
+        return prev.map((l) =>
+          l.key === key ? { ...l, quantity: l.quantity + 1 } : l
+        );
+      }
+      return [
+        ...prev,
+        {
+          key,
+          menuItemId: item.id,
+          variantId: variant?.id,
+          name: item.name,
+          source: item.source,
+          variantName: variant?.name,
+          unitPrice,
+          quantity: 1,
+        },
+      ];
+    });
+  }
+
+  async function sendKot() {
+    if (!session || !cart.length) return;
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      const payload = cart.map((l) => ({
+        menuItemId: l.menuItemId,
+        source: l.source,
+        variantId: l.variantId || null,
+        name: l.name,
+        variantName: l.variantName || null,
+        unitPrice: l.unitPrice,
+        quantity: l.quantity,
+      }));
+
+      let nextOrder: CloudOrder | null = null;
+
+      // Add to the open bill if there is one, so a second KOT never starts a new order
+      const openId =
+        screen.name === "order"
+          ? screen.orderId
+          : screen.name === "takeaway"
+            ? order?.id
+            : undefined;
+
+      if (openId) {
+        const result = await addItemsToCloudOrder(
+          openId,
+          payload.map((p) => ({
+            menuItemId: p.menuItemId,
+            source: p.source,
+            variantId: p.variantId || undefined,
+            name: p.name,
+            variantName: p.variantName || undefined,
+            unitPrice: p.unitPrice,
+            quantity: p.quantity,
+          })),
+          screen.name === "takeaway" ? packaging : undefined
+        );
+        nextOrder = result.order;
+      } else if (screen.name === "order") {
+        nextOrder = await createCloudOrder({
+          type: "DINE_IN",
+          tableId: screen.tableId,
+          tableName: screen.tableName,
+          cashierName: session.name,
+          items: payload.map((p) => ({
+            menuItemId: p.menuItemId,
+            source: p.source,
+            variantId: p.variantId || undefined,
+            name: p.name,
+            variantName: p.variantName || undefined,
+            unitPrice: p.unitPrice,
+            quantity: p.quantity,
+          })),
+        });
+      } else if (screen.name === "takeaway") {
+        nextOrder = await createCloudOrder({
+          type: "TAKEAWAY",
+          customerName: customerName || undefined,
+          customerPhone: customerPhone || undefined,
+          packagingFee: packaging,
+          cashierName: session.name,
+          items: payload.map((p) => ({
+            menuItemId: p.menuItemId,
+            source: p.source,
+            variantId: p.variantId || undefined,
+            name: p.name,
+            variantName: p.variantName || undefined,
+            unitPrice: p.unitPrice,
+            quantity: p.quantity,
+          })),
+        });
+      }
+
+      if (!nextOrder) {
+        throw new Error("KOT did not return an order");
+      }
+
+      // Optimistic local UI — don't wait for listener
+      setOrder(nextOrder);
+      setCart([]);
+      if (screen.name === "order") {
+        setAreas((prev) =>
+          applyOrderToFloor(
+            prev,
+            nextOrder!,
+            screen.tableId,
+            screen.tableName
+          )
+        );
+        setScreen({
+          name: "order",
+          tableId: screen.tableId,
+          tableName: screen.tableName,
+          orderId: nextOrder.id,
+        });
+      }
+
+      let printNote = "";
+      try {
+        const printed = await printKitchenFromPhone({
+          orderNumber: nextOrder.orderNumber,
+          tokenNumber: nextOrder.tokenNumber,
+          tableName: nextOrder.tableName,
+          type: nextOrder.type,
+          // Print only the lines just sent (not the whole bill)
+          items: payload.map((p) => ({
+            name: p.name,
+            variantName: p.variantName,
+            source: p.source,
+            quantity: p.quantity,
+          })),
+          notes: nextOrder.notes,
+        });
+        printNote = printed.printed
+          ? " · kitchen printed"
+          : printed.reason
+            ? ` · ${printed.reason}`
+            : "";
+      } catch (printErr) {
+        printNote = ` · print failed: ${
+          printErr instanceof Error ? printErr.message : "printer error"
+        }`;
+      }
+
+      setMessage(
+        screen.name === "takeaway"
+          ? `Takeaway #${nextOrder.tokenNumber || nextOrder.orderNumber} sent${printNote}`
+          : `KOT sent · Order #${nextOrder.orderNumber}${printNote}`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not send KOT";
+      setError(msg);
+      setMessage("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeItem(itemId: string) {
+    if (!order) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await removeCloudOrderItem(order.id, itemId);
+      if (result.cleared) {
+        setOrder(null);
+        if (screen.name === "order") {
+          setAreas((prev) => clearTableOnFloor(prev, screen.tableId));
+        }
+        setScreen({ name: "floor" });
+        setMessage("Order cleared");
+      } else if (result.order) {
+        setOrder(result.order);
+        if (screen.name === "order") {
+          setAreas((prev) =>
+            applyOrderToFloor(
+              prev,
+              result.order!,
+              screen.tableId,
+              screen.tableName
+            )
+          );
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Remove failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function ensureOrderSent(): Promise<CloudOrder | null> {
+    if (!session) return null;
+    if (!cart.length) return order;
+
+    const payload = cart.map((l) => ({
+      menuItemId: l.menuItemId,
+      source: l.source,
+      variantId: l.variantId,
+      name: l.name,
+      variantName: l.variantName,
+      unitPrice: l.unitPrice,
+      quantity: l.quantity,
+    }));
+
+    let nextOrder: CloudOrder | null = null;
+
+    if (screen.name === "order" && (screen.orderId || order?.id)) {
+      const id = screen.orderId || order!.id;
+      const result = await addItemsToCloudOrder(id, payload);
+      nextOrder = result.order;
+    } else if (screen.name === "order") {
+      nextOrder = await createCloudOrder({
+        type: "DINE_IN",
+        tableId: screen.tableId,
+        tableName: screen.tableName,
+        cashierName: session.name,
+        items: payload,
+      });
+      setAreas((prev) =>
+        applyOrderToFloor(prev, nextOrder!, screen.tableId, screen.tableName)
+      );
+      setScreen({
+        name: "order",
+        tableId: screen.tableId,
+        tableName: screen.tableName,
+        orderId: nextOrder.id,
+      });
+    } else if (screen.name === "takeaway") {
+      if (order?.id) {
+        const result = await addItemsToCloudOrder(order.id, payload, packaging);
+        nextOrder = result.order;
+      } else {
+        nextOrder = await createCloudOrder({
+          type: "TAKEAWAY",
+          customerName: customerName || undefined,
+          customerPhone: customerPhone || undefined,
+          packagingFee: packaging,
+          cashierName: session.name,
+          items: payload,
+        });
+      }
+    }
+
+    if (nextOrder) {
+      setOrder(nextOrder);
+      setCart([]);
+    }
+    return nextOrder || order;
+  }
+
+  /** Print bill on counter PC + mark settled (dine-in & takeaway). */
+  async function printAndSettle(method: string) {
+    if (!session) return;
+    if (!order && !cart.length) {
+      setError("Add items first");
+      return;
+    }
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      const live = await ensureOrderSent();
+      if (!live?.id) throw new Error("No order to settle");
+
+      const tableId = live.tableId;
+      const settled = await settleCloudOrder(live.id, method, packaging);
+
+      let printNote = "";
+      try {
+        const printed = await printBillFromPhone({
+          orderNumber: settled.orderNumber,
+          tokenNumber: settled.tokenNumber,
+          tableName: settled.tableName,
+          customerName: settled.customerName,
+          customerPhone: settled.customerPhone,
+          type: settled.type,
+          items: (settled.items || []).map((i) => ({
+            name: i.name,
+            variantName: i.variantName,
+            quantity: i.quantity,
+            unitPrice: i.unitPrice,
+            lineTotal: i.lineTotal ?? i.unitPrice * i.quantity,
+          })),
+          subtotal: settled.subtotal,
+          discount: settled.discount,
+          taxAmount: settled.taxAmount,
+          packagingFee: settled.packagingFee,
+          total: settled.total,
+          payMethod: method,
+        });
+        printNote = printed.printed
+          ? " · bill printed"
+          : printed.reason
+            ? ` · ${printed.reason}`
+            : "";
+      } catch (printErr) {
+        printNote = ` · bill print failed: ${
+          printErr instanceof Error ? printErr.message : "printer error"
+        }`;
+      }
+
+      setOrder(null);
+      setCart([]);
+      if (tableId) {
+        setAreas((prev) => clearTableOnFloor(prev, tableId));
+      }
+      setMessage(`Settled (${method})${printNote}`);
+      setScreen({ name: "floor" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Print & settle failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!session || screen.name === "login") {
+    return (
+      <div className="shell login-shell">
+        <div className="login-card">
+          <div className="login-hero">
+            <h1>
+              <img src="logo.png" alt="Sama Mandi" />
+            </h1>
+            <p>Phone POS — Firebase live sync</p>
+          </div>
+          <form className="login-body" onSubmit={onLogin}>
+            <label>
+              Phone
+              <input
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                inputMode="tel"
+                placeholder="10-digit mobile"
+                autoComplete="tel"
+                required
+              />
+            </label>
+            <label>
+              PIN
+              <input
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                type="password"
+                inputMode="numeric"
+                placeholder="PIN"
+                autoComplete="current-password"
+                required
+              />
+            </label>
+            {outletReady === false && (
+              <p className="hint warn">
+                Upload outlet from Windows Settings before first phone login.
+              </p>
+            )}
+            {error && <div className="err">{error}</div>}
+            <button type="submit" disabled={busy}>
+              {busy ? "Signing in…" : "Sign in"}
+            </button>
+            <p className="hint">
+              No PC IP needed. Works on mobile data or any Wi‑Fi once Firebase
+              outlet + staff are uploaded from the desktop app.
+            </p>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (screen.name === "printers") {
+    return (
+      <PrinterSettings
+        onBack={() => {
+          setScreen({ name: "floor" });
+        }}
+      />
+    );
+  }
+
+  if (screen.name === "floor") {
+    return (
+      <div className="shell">
+        <header className="topbar">
+          <div>
+            <strong>Sama Mandi</strong>
+            <span className="muted">
+              {session.name} · {session.role}
+              {floorSyncAt
+                ? ` · live ${new Date(floorSyncAt).toLocaleTimeString()}`
+                : " · connecting…"}
+            </span>
+          </div>
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => setScreen({ name: "printers" })}
+            >
+              Printers
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                setCart([]);
+                setCustomerName("");
+                setCustomerPhone("");
+                setPackagingInput(DEFAULT_PACKAGING);
+                setOrder(null);
+                setMessage("");
+                setError("");
+                setScreen({ name: "takeaway" });
+              }}
+            >
+              Takeaway
+            </button>
+            <button type="button" className="ghost" onClick={logout}>
+              Logout
+            </button>
+          </div>
+        </header>
+        {message && <div className="banner ok">{message}</div>}
+        {error && <div className="banner bad">{error}</div>}
+        <div className="floor">
+          {(() => {
+            const ps = loadPrinterSettings();
+            return (
+              <p className="hint">
+                Kitchen: {printerLabel(ps.kitchen)} · Bill:{" "}
+                {printerLabel(ps.counter)}
+              </p>
+            );
+          })()}
+          {areas.length === 0 && (
+            <p className="hint">Waiting for live tables from Firebase…</p>
+          )}
+          {areas.map((area) => (
+            <section key={area.id} className="area">
+              <h2>{area.name}</h2>
+              <div className="table-grid">
+                {area.tables.map((table) => {
+                  const running = table.orders[0];
+                  const occupied = table.status === "OCCUPIED" || !!running;
+                  return (
+                    <button
+                      key={table.id}
+                      type="button"
+                      className={`table-tile ${occupied ? "busy" : "free"}`}
+                      onClick={() => openTable(table)}
+                    >
+                      <span className="table-name">{table.name}</span>
+                      <span className="table-meta">
+                        {occupied
+                          ? running
+                            ? money(running.total)
+                            : "Busy"
+                          : "Free"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const title =
+    screen.name === "takeaway" ? "Takeaway" : `Table ${screen.tableName}`;
+
+  return (
+    <div className="shell order-shell">
+      <header className="topbar">
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => {
+            setCart([]);
+            setMessage("");
+            setError("");
+            setScreen({ name: "floor" });
+          }}
+        >
+          ← Floor
+        </button>
+        <strong>{title}</strong>
+        <span className="muted">{session.name}</span>
+      </header>
+
+      {message && <div className="banner ok">{message}</div>}
+      {error && <div className="banner bad">{error}</div>}
+
+      {screen.name === "takeaway" && (
+        <div className="customer-row">
+          <input
+            placeholder="Customer name"
+            value={customerName}
+            onChange={(e) => setCustomerName(e.target.value)}
+          />
+          <input
+            placeholder="Phone"
+            value={customerPhone}
+            onChange={(e) => setCustomerPhone(e.target.value)}
+            inputMode="tel"
+          />
+        </div>
+      )}
+
+      <div className="order-layout">
+        <div className="menu-pane">
+          <div className="cats">
+            {menu.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                className={cat.id === (categoryId || menu[0]?.id) ? "on" : ""}
+                onClick={() => setCategoryId(cat.id)}
+              >
+                {cat.name}
+              </button>
+            ))}
+          </div>
+          <div className="item-grid">
+            {items.map((item) => (
+              <div key={item.id} className="item-card">
+                <button type="button" onClick={() => addItem(item)}>
+                  <strong>{item.name}</strong>
+                  <SourceTag source={item.source} />
+                  <span>{money(item.basePrice)}</span>
+                </button>
+                {item.variants.length > 0 && (
+                  <div className="variants">
+                    {item.variants.map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => addItem(item, v.id)}
+                      >
+                        {v.name} {money(item.basePrice + v.priceDelta)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <aside className="cart-pane">
+          <h3>Cart</h3>
+          {cart.length === 0 && !order && (
+            <p className="hint">Tap menu to add items</p>
+          )}
+          <ul className="lines">
+            {cart.map((line) => (
+              <li key={line.key}>
+                <div>
+                  <strong>
+                    {line.name}
+                    {line.variantName ? ` (${line.variantName})` : ""}
+                  </strong>
+                  <SourceTag source={line.source} />
+                  <span>
+                    {line.quantity} × {money(line.unitPrice)} · new
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() =>
+                    setCart((prev) => prev.filter((l) => l.key !== line.key))
+                  }
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
+
+          {screen.name === "takeaway" && (
+            <div className="totals">
+              <label htmlFor="packaging-fee">Packaging ₹</label>
+              <input
+                id="packaging-fee"
+                className="amount-input"
+                type="number"
+                inputMode="decimal"
+                min={0}
+                value={packagingInput}
+                onChange={(e) => setPackagingInput(e.target.value)}
+              />
+            </div>
+          )}
+
+          {order && (
+            <>
+              <h4 className="order-label">
+                Order #{order.orderNumber}
+                {order.tokenNumber ? ` · T${order.tokenNumber}` : ""}
+                {screen.name === "takeaway" ? " · Takeaway" : ""}
+              </h4>
+              <ul className="lines">
+                {(order.items || []).map((item) => (
+                  <li key={item.id}>
+                    <div>
+                      <strong>
+                        {item.name}
+                        {item.variantName ? ` (${item.variantName})` : ""}
+                      </strong>
+                      <SourceTag source={item.source} />
+                      <span>
+                        {item.quantity} × {money(item.unitPrice)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={busy}
+                      onClick={() => void removeItem(item.id)}
+                    >
+                      ✕
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="totals">
+                <span>Bill total</span>
+                <strong>{money(billTotal)}</strong>
+              </div>
+            </>
+          )}
+
+          {cart.length > 0 && (
+            <div className="totals">
+              <span>New items</span>
+              <strong>{money(cartTotal)}</strong>
+            </div>
+          )}
+
+          <div className="action-stack">
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || !cart.length}
+              onClick={() => void sendKot()}
+            >
+              {busy ? "Sending…" : "Send KOT"}
+            </button>
+            <p className="hint action-hint">
+              Kitchen only — no payment. Use for dine-in while customer is
+              seated, or takeaway prep.
+            </p>
+
+            <div className="pay-block">
+              <h3>Print &amp; settle</h3>
+              <p className="hint">
+                When customer pays — settles the order and prints the bill on
+                the phone bill printer (or counter PC if open).
+              </p>
+              <div className="pay-row">
+                <button
+                  type="button"
+                  className="settle"
+                  disabled={busy || (!order && !cart.length)}
+                  onClick={() => void printAndSettle("CASH")}
+                >
+                  Print &amp; settle
+                  <small>Cash</small>
+                </button>
+                <button
+                  type="button"
+                  className="settle"
+                  disabled={busy || (!order && !cart.length)}
+                  onClick={() => void printAndSettle("UPI")}
+                >
+                  Print &amp; settle
+                  <small>UPI</small>
+                </button>
+                <button
+                  type="button"
+                  className="settle"
+                  disabled={busy || (!order && !cart.length)}
+                  onClick={() => void printAndSettle("CARD")}
+                >
+                  Print &amp; settle
+                  <small>Card</small>
+                </button>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

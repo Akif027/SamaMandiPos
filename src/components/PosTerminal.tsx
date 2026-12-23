@@ -1,0 +1,1334 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatCurrency } from "@/lib/utils";
+import {
+  counterBillHtml,
+  kitchenTicketHtml,
+  printHtml,
+} from "@/lib/print";
+import { isFirebaseConfigured } from "@/lib/firebase/client";
+import {
+  addItemsToCloudOrder,
+  createCloudOrder,
+  loadCloudMenu,
+  removeCloudOrderItem,
+  settleCloudOrder,
+  subscribeCloudFloor,
+} from "@/lib/cloud/pos";
+import { SourceTag } from "@/components/SourceTag";
+import { markBillPrinted, markKotItemsPrinted } from "@/lib/kotPrintSeen";
+import {
+  Plus,
+  Minus,
+  Trash2,
+  Search,
+  ShoppingBag,
+  ArrowLeft,
+  X,
+  UtensilsCrossed,
+} from "lucide-react";
+
+const useCloud = isFirebaseConfigured();
+
+type Variant = { id: string; name: string; priceDelta: number };
+type MenuItem = {
+  id: string;
+  name: string;
+  basePrice: number;
+  description?: string | null;
+  isFavorite: boolean;
+  variants: Variant[];
+  categoryId?: string;
+  source?: string | null;
+};
+type Category = {
+  id: string;
+  name: string;
+  color: string;
+  items: MenuItem[];
+};
+type OrderItemRow = {
+  id: string;
+  menuItemId?: string | null;
+  variantId?: string | null;
+  name: string;
+  source?: string | null;
+  variantName?: string | null;
+  unitPrice: number;
+  quantity: number;
+  lineTotal?: number;
+};
+type Table = {
+  id: string;
+  name: string;
+  capacity: number;
+  status: string;
+  orders: Array<{
+    id: string;
+    total: number;
+    status: string;
+    orderNumber?: number;
+    tokenNumber?: number | null;
+    type?: string;
+    discount?: number;
+    items: OrderItemRow[];
+  }>;
+};
+type Area = { id: string; name: string; tables: Table[] };
+type CartLine = {
+  key: string;
+  menuItemId: string;
+  variantId?: string;
+  name: string;
+  source?: string | null;
+  variantName?: string;
+  unitPrice: number;
+  quantity: number;
+  orderItemId?: string;
+  sent?: boolean;
+};
+
+type Screen = "tables" | "order";
+
+function linesFromOrderItems(items: OrderItemRow[]): CartLine[] {
+  return (items || []).map((item) => ({
+    key: `sent:${item.id}`,
+    menuItemId: item.menuItemId || "",
+    variantId: item.variantId || undefined,
+    name: item.name,
+    source: item.source,
+    variantName: item.variantName || undefined,
+    unitPrice: item.unitPrice,
+    quantity: item.quantity,
+    orderItemId: item.id,
+    sent: true,
+  }));
+}
+
+export function PosTerminal() {
+  const [screen, setScreen] = useState<Screen>("tables");
+  const [mode, setMode] = useState<"DINE_IN" | "TAKEAWAY">("DINE_IN");
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [areas, setAreas] = useState<Area[]>([]);
+  const [categoryId, setCategoryId] = useState<string>("favorites");
+  const [search, setSearch] = useState("");
+  const [selectedTable, setSelectedTable] = useState<Table | null>(null);
+  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [activeOrderMeta, setActiveOrderMeta] = useState<{
+    orderNumber?: number;
+    tokenNumber?: number | null;
+  } | null>(null);
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [discount, setDiscount] = useState(0);
+  // Saved discount last copied into the box, so live updates from other tables
+  // do not wipe a discount the cashier has typed but not sent yet
+  const savedDiscountRef = useRef("");
+  const [defaultPackaging, setDefaultPackaging] = useState("10");
+  const [packagingInput, setPackagingInput] = useState("10");
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [payOpen, setPayOpen] = useState(false);
+  const [payMethod, setPayMethod] = useState<"CASH" | "UPI" | "CARD">("UPI");
+  const [variantPicker, setVariantPicker] = useState<MenuItem | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState("");
+  const [printers, setPrinters] = useState({
+    counter: "",
+    kitchen: "",
+    enabled: true,
+  });
+  const [outlet, setOutlet] = useState({
+    name: "Sama Mandi",
+    address: "",
+    contact: "",
+  });
+  const [syncError, setSyncError] = useState("");
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
+
+  const loadSettings = useCallback(async () => {
+    const settingsRes = await fetch("/api/settings");
+    const settings = await settingsRes.json();
+    const s = settings.settings || {};
+    setPrinters({
+      counter: s["printer.counter"] || "",
+      kitchen: s["printer.kitchen"] || "",
+      enabled: s["printer.enabled"] !== "0",
+    });
+    setOutlet({
+      name: s["outlet.name"] || "Sama Mandi",
+      address: s["outlet.address"] || "",
+      contact: s["outlet.contact"] || "",
+    });
+    setDefaultPackaging(s.takeawayPackagingFee || "10");
+  }, []);
+
+  const loadLocalMenuOnly = useCallback(async () => {
+    const menuRes = await fetch("/api/menu");
+    const menu = await menuRes.json();
+    setCategories(menu.categories || []);
+    await loadSettings();
+  }, [loadSettings]);
+
+  const loadLocal = useCallback(async () => {
+    const [menuRes, tableRes] = await Promise.all([
+      fetch("/api/menu"),
+      fetch("/api/tables"),
+    ]);
+    const menu = await menuRes.json();
+    const tables = await tableRes.json();
+    setCategories(menu.categories || []);
+    setAreas(tables.areas || []);
+    await loadSettings();
+  }, [loadSettings]);
+
+  useEffect(() => {
+    void loadSettings();
+    if (!useCloud) {
+      void loadLocal();
+      const t = setInterval(() => void loadLocal(), 8000);
+      return () => clearInterval(t);
+    }
+
+    let alive = true;
+    void loadCloudMenu()
+      .then((cats) => {
+        if (alive) {
+          setCategories(
+            cats.map((c) => ({
+              id: c.id,
+              name: c.name,
+              color: c.color,
+              items: c.items.map((i) => ({
+                id: i.id,
+                name: i.name,
+                basePrice: i.basePrice,
+                description: i.description,
+                isFavorite: i.isFavorite,
+                variants: i.variants,
+                source: i.source,
+                categoryId: c.id,
+              })),
+            }))
+          );
+        }
+      })
+      .catch(() => {
+        // Menu only — never overwrite live Firebase floor with local SQLite tables
+        void loadLocalMenuOnly();
+      });
+
+    const unsub = subscribeCloudFloor(
+      (nextAreas) => {
+        if (!alive) return;
+        setSyncError("");
+        setLastSyncAt(Date.now());
+        setAreas(nextAreas as Area[]);
+        setSelectedTable((current) => {
+          if (!current) return current;
+          for (const area of nextAreas) {
+            const match = area.tables.find((t) => t.id === current.id);
+            if (match) return match as Table;
+          }
+          return current;
+        });
+      },
+      (err) => {
+        if (!alive) return;
+        setSyncError(err.message || "Firebase floor sync failed");
+      }
+    );
+
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [loadLocal, loadLocalMenuOnly, loadSettings]);
+
+  // Keep open order cart in sync when Firebase pushes table/order changes
+  useEffect(() => {
+    if (!useCloud || screen !== "order" || !selectedTable) return;
+    const running = selectedTable.orders?.[0];
+    if (!running) {
+      if (activeOrderId) {
+        // Order settled/cancelled remotely — keep any pending lines only
+        const pending = cart.filter((l) => !l.sent);
+        setActiveOrderId(null);
+        setActiveOrderMeta(null);
+        setCart(pending);
+      }
+      return;
+    }
+    setActiveOrderId(running.id);
+    setActiveOrderMeta({
+      orderNumber: running.orderNumber,
+      tokenNumber: running.tokenNumber,
+    });
+    const savedDiscount = `${running.id}:${running.discount || 0}`;
+    if (savedDiscountRef.current !== savedDiscount) {
+      savedDiscountRef.current = savedDiscount;
+      setDiscount(running.discount || 0);
+    }
+    setCart((prev) => {
+      const pending = prev.filter((l) => !l.sent);
+      return [...linesFromOrderItems(running.items || []), ...pending];
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useCloud, screen, selectedTable, areas]);
+  const pendingLines = useMemo(() => cart.filter((l) => !l.sent), [cart]);
+  const sentLines = useMemo(() => cart.filter((l) => l.sent), [cart]);
+
+  const items = useMemo(() => {
+    const all = categories.flatMap((c) =>
+      c.items.map((i) => ({ ...i, categoryId: c.id }))
+    );
+    return all.filter((i) => {
+      const inCat =
+        categoryId === "all" ||
+        (categoryId === "favorites" && i.isFavorite) ||
+        i.categoryId === categoryId;
+      const q = search.trim().toLowerCase();
+      const inSearch = !q || i.name.toLowerCase().includes(q);
+      return inCat && inSearch;
+    });
+  }, [categories, categoryId, search]);
+
+  // Open on favorites only when there are some, never on an empty list
+  const startCategory = categories.some((c) => c.items.some((i) => i.isFavorite))
+    ? "favorites"
+    : "all";
+
+  const subtotal = cart.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
+  const packaging =
+    mode === "TAKEAWAY" && cart.length
+      ? Math.max(0, Number(packagingInput) || 0)
+      : 0;
+  // Item rates already include GST, so nothing is added for tax
+  const total = Number(
+    (Math.max(0, subtotal - discount) + packaging).toFixed(2)
+  );
+
+  function showToast(msg: string) {
+    setToast(msg);
+    setTimeout(() => setToast(""), 2500);
+  }
+
+  function resetCart() {
+    setCart([]);
+    setDiscount(0);
+    savedDiscountRef.current = "";
+    setPackagingInput(defaultPackaging);
+    setCustomerName("");
+    setCustomerPhone("");
+    setActiveOrderId(null);
+    setActiveOrderMeta(null);
+  }
+
+  function applyOrderToCart(order: {
+    id: string;
+    orderNumber?: number;
+    tokenNumber?: number | null;
+    discount?: number;
+    packagingFee?: number;
+    items?: OrderItemRow[];
+  }) {
+    setActiveOrderId(order.id);
+    setActiveOrderMeta({
+      orderNumber: order.orderNumber,
+      tokenNumber: order.tokenNumber,
+    });
+    setDiscount(order.discount || 0);
+    savedDiscountRef.current = `${order.id}:${order.discount || 0}`;
+    setPackagingInput(String(order.packagingFee ?? 0));
+    setCart(linesFromOrderItems(order.items || []));
+  }
+
+  function openTable(table: Table) {
+    setMode("DINE_IN");
+    setSelectedTable(table);
+    const running = table.orders?.[0];
+    setCustomerName("");
+    setCustomerPhone("");
+    setSearch("");
+    setCategoryId(startCategory);
+    if (running) {
+      applyOrderToCart(running);
+    } else {
+      resetCart();
+    }
+    setScreen("order");
+  }
+
+  function openTakeaway() {
+    setMode("TAKEAWAY");
+    setSelectedTable(null);
+    resetCart();
+    setSearch("");
+    setCategoryId(startCategory);
+    setScreen("order");
+  }
+
+  function backToTables() {
+    setScreen("tables");
+    setSelectedTable(null);
+    resetCart();
+    if (!useCloud) void loadLocal();
+  }
+
+  function addItem(item: MenuItem, variant?: Variant) {
+    const unitPrice = item.basePrice + (variant?.priceDelta || 0);
+    const key = `pending:${item.id}:${variant?.id || "base"}`;
+    setCart((prev) => {
+      const existing = prev.find((l) => l.key === key && !l.sent);
+      if (existing) {
+        return prev.map((l) =>
+          l.key === key && !l.sent ? { ...l, quantity: l.quantity + 1 } : l
+        );
+      }
+      return [
+        ...prev,
+        {
+          key,
+          menuItemId: item.id,
+          variantId: variant?.id,
+          name: item.name,
+          source: item.source,
+          variantName: variant?.name,
+          unitPrice,
+          quantity: 1,
+          sent: false,
+        },
+      ];
+    });
+    setVariantPicker(null);
+    showToast(`Added ${item.name}`);
+  }
+
+  function onAddClick(item: MenuItem) {
+    if (item.variants.length > 0) {
+      setVariantPicker(item);
+      return;
+    }
+    addItem(item);
+  }
+
+  function updateQty(key: string, delta: number) {
+    setCart((prev) =>
+      prev
+        .map((l) =>
+          l.key === key && !l.sent
+            ? { ...l, quantity: l.quantity + delta }
+            : l
+        )
+        .filter((l) => l.quantity > 0)
+    );
+  }
+
+  async function removeLine(line: CartLine) {
+    if (!line.sent || !line.orderItemId || !activeOrderId) {
+      setCart((p) => p.filter((l) => l.key !== line.key));
+      return;
+    }
+
+    setBusy(true);
+    try {
+      if (useCloud) {
+        const data = await removeCloudOrderItem(activeOrderId, line.orderItemId);
+        if (data.cleared || !data.order) {
+          showToast("Order cleared");
+          backToTables();
+          return;
+        }
+        const pending = cart.filter((l) => !l.sent);
+        setCart([...linesFromOrderItems(data.order.items || []), ...pending]);
+        showToast("Item removed");
+        return;
+      }
+
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "removeItem",
+          orderId: activeOrderId,
+          itemId: line.orderItemId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "Could not remove item");
+        return;
+      }
+      if (data.cleared || !data.order) {
+        showToast("Order cleared");
+        backToTables();
+        return;
+      }
+      const pending = cart.filter((l) => !l.sent);
+      setCart([...linesFromOrderItems(data.order.items || []), ...pending]);
+      showToast("Item removed");
+      await loadLocal();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function printKitchen(order: {
+    id?: string;
+    orderNumber: number;
+    tokenNumber?: number | null;
+    type: string;
+    table?: { name?: string } | null;
+    notes?: string | null;
+    items: OrderItemRow[];
+  }, onlyNew?: OrderItemRow[]) {
+    const items = onlyNew?.length ? onlyNew : order.items;
+    if (!items?.length) return;
+    if (useCloud && !printers.enabled) {
+      // The PC with the printer prints this from Firebase. Give it a moment to
+      // see the KOT, since a bill paid straight away leaves the kitchen list.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return;
+    }
+    const html = kitchenTicketHtml({
+      outlet,
+      orderNumber: order.orderNumber,
+      tokenNumber: order.tokenNumber,
+      tableName: order.table?.name || selectedTable?.name,
+      type: order.type,
+      items,
+      notes: order.notes,
+    });
+    const result = await printHtml(html, printers.kitchen || undefined, true);
+    if (order.id) {
+      markKotItemsPrinted(
+        order.id,
+        items.map((i) => i.id)
+      );
+    }
+    if (result.ok) {
+      showToast(`Kitchen printed · KOT #${order.orderNumber}`);
+    } else {
+      showToast(result.error || "Kitchen print failed — check Settings → kitchen printer");
+    }
+  }
+
+  async function printBill(order: {
+    id?: string;
+    orderNumber: number;
+    tokenNumber?: number | null;
+    type: string;
+    table?: { name?: string } | null;
+    customerName?: string | null;
+    customerPhone?: string | null;
+    items: Array<OrderItemRow & { lineTotal?: number }>;
+    subtotal: number;
+    discount: number;
+    taxAmount: number;
+    packagingFee: number;
+    total: number;
+  }) {
+    if (useCloud && !printers.enabled) return;
+    const html = counterBillHtml({
+      outlet,
+      orderNumber: order.orderNumber,
+      tokenNumber: order.tokenNumber,
+      tableName: order.table?.name || selectedTable?.name,
+      customerName: order.customerName || customerName,
+      customerPhone: order.customerPhone || customerPhone,
+      type: order.type,
+      items: order.items.map((i) => ({
+        name: i.name,
+        variantName: i.variantName,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        lineTotal: i.lineTotal ?? i.unitPrice * i.quantity,
+      })),
+      subtotal: order.subtotal,
+      discount: order.discount,
+      taxAmount: order.taxAmount,
+      packagingFee: order.packagingFee,
+      total: order.total,
+      payMethod,
+    });
+    const result = await printHtml(html, printers.counter || undefined, true);
+    if (order.id) markBillPrinted(order.id);
+    if (!result.ok) showToast(result.error || "Bill print failed");
+  }
+
+  async function placeAndMaybePay(settleNow: boolean) {
+    const toSend = pendingLines;
+    if (!toSend.length && !activeOrderId) {
+      showToast("Add items first");
+      return;
+    }
+    if (!toSend.length && settleNow && activeOrderId) {
+      // Pay existing order with no new items
+    } else if (!toSend.length && !settleNow) {
+      showToast("Add new items for KOT");
+      return;
+    }
+    if (mode === "DINE_IN" && !selectedTable) {
+      showToast("Select a table");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      // ---- Firebase live path (phone + PC share same data) ----
+      if (useCloud) {
+        let order = null as Awaited<ReturnType<typeof createCloudOrder>> | null;
+
+        if (activeOrderId && toSend.length) {
+          const added = await addItemsToCloudOrder(
+            activeOrderId,
+            toSend.map((l) => ({
+              menuItemId: l.menuItemId,
+              variantId: l.variantId,
+              name: l.name,
+              source: l.source,
+              variantName: l.variantName,
+              unitPrice: l.unitPrice,
+              quantity: l.quantity,
+            })),
+            packaging,
+            discount
+          );
+          order = added.order;
+          await printKitchen(
+            {
+              ...order,
+              table: { name: order.tableName || selectedTable?.name },
+            },
+            added.added
+          );
+        } else if (!activeOrderId && toSend.length) {
+          order = await createCloudOrder({
+            type: mode,
+            tableId: selectedTable?.id,
+            tableName: selectedTable?.name,
+            customerName: customerName || undefined,
+            customerPhone: customerPhone || undefined,
+            discount,
+            packagingFee: packaging,
+            items: toSend.map((l) => ({
+              menuItemId: l.menuItemId,
+              variantId: l.variantId,
+              name: l.name,
+              source: l.source,
+              variantName: l.variantName,
+              unitPrice: l.unitPrice,
+              quantity: l.quantity,
+            })),
+          });
+          await printKitchen({
+            ...order,
+            table: { name: order.tableName || selectedTable?.name },
+          });
+        }
+
+        if (settleNow) {
+          const id = order?.id || activeOrderId;
+          if (!id) {
+            showToast("No order to settle");
+            return;
+          }
+          const settled = await settleCloudOrder(
+            id,
+            payMethod,
+            packaging,
+            discount
+          );
+          await printBill({
+            ...settled,
+            table: { name: settled.tableName || selectedTable?.name },
+            customerName: settled.customerName,
+            customerPhone: settled.customerPhone,
+          });
+          showToast(`Bill settled #${settled.orderNumber}`);
+          setPayOpen(false);
+          backToTables();
+          return;
+        }
+
+        if (order) {
+          applyOrderToCart(order);
+          setPayOpen(false);
+          showToast(
+            mode === "TAKEAWAY"
+              ? `KOT #${order.orderNumber} · Token ${order.tokenNumber}`
+              : `KOT sent #${order.orderNumber}`
+          );
+        }
+        return;
+      }
+
+      // ---- Local SQLite fallback ----
+      let orderId = activeOrderId;
+      let order: {
+        id: string;
+        orderNumber: number;
+        tokenNumber?: number | null;
+        type: string;
+        table?: { name?: string } | null;
+        notes?: string | null;
+        items: OrderItemRow[];
+        subtotal: number;
+        discount: number;
+        taxAmount: number;
+        packagingFee: number;
+        total: number;
+      } | null = null;
+
+      if (orderId && toSend.length) {
+        const addRes = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "addItems",
+            orderId,
+            discount,
+            packagingFee: packaging,
+            items: toSend.map((l) => ({
+              menuItemId: l.menuItemId,
+              variantId: l.variantId,
+              quantity: l.quantity,
+            })),
+          }),
+        });
+        const added = await addRes.json();
+        if (!addRes.ok) {
+          showToast(added.error || "Could not add items");
+          return;
+        }
+        order = added.order;
+        await printKitchen(
+          order!,
+          toSend.map((l) => ({
+            id: l.key,
+            name: l.name,
+            source: l.source,
+            variantName: l.variantName,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+          }))
+        );
+
+        if (settleNow) {
+          const settleRes = await fetch("/api/orders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "settle",
+              orderId,
+              method: payMethod,
+              amount: order!.total,
+              packagingFee: packaging,
+            }),
+          });
+          const settled = await settleRes.json();
+          if (!settleRes.ok) {
+            showToast(settled.error || "Payment failed");
+            return;
+          }
+          await printBill(settled.order);
+          showToast(`Bill settled #${settled.order.orderNumber}`);
+          setPayOpen(false);
+          backToTables();
+          return;
+        }
+
+        applyOrderToCart(order!);
+        setPayOpen(false);
+        showToast(`KOT updated #${order!.orderNumber}`);
+        await loadLocal();
+        return;
+      }
+
+      if (orderId && settleNow && !toSend.length) {
+        const settleRes = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "settle",
+            orderId,
+            method: payMethod,
+            amount: total,
+            discount,
+            packagingFee: packaging,
+          }),
+        });
+        const settled = await settleRes.json();
+        if (!settleRes.ok) {
+          showToast(settled.error || "Payment failed");
+          return;
+        }
+        await printBill(settled.order);
+        showToast(`Bill settled #${settled.order.orderNumber}`);
+        setPayOpen(false);
+        backToTables();
+        return;
+      }
+
+      const createRes = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create",
+          type: mode,
+          tableId: selectedTable?.id,
+          customerName: customerName || undefined,
+          customerPhone: customerPhone || undefined,
+          discount,
+          packagingFee: packaging,
+          items: toSend.map((l) => ({
+            menuItemId: l.menuItemId,
+            variantId: l.variantId,
+            quantity: l.quantity,
+          })),
+        }),
+      });
+      const created = await createRes.json();
+      if (!createRes.ok) {
+        showToast(created.error || "Could not create order");
+        return;
+      }
+
+      order = created.order;
+      await printKitchen(order!);
+
+      if (settleNow) {
+        const settleRes = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "settle",
+            orderId: order!.id,
+            method: payMethod,
+            amount: order!.total,
+            packagingFee: packaging,
+          }),
+        });
+        const settled = await settleRes.json();
+        if (!settleRes.ok) {
+          showToast(settled.error || "Payment failed");
+          return;
+        }
+        await printBill(settled.order);
+        showToast(`Bill settled #${settled.order.orderNumber}`);
+        setPayOpen(false);
+        backToTables();
+        return;
+      }
+
+      applyOrderToCart(order!);
+      setPayOpen(false);
+      showToast(
+        mode === "TAKEAWAY"
+          ? `KOT #${order!.orderNumber} · Token ${order!.tokenNumber}`
+          : `KOT sent #${order!.orderNumber}`
+      );
+      await loadLocal();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Order failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function tableTone(table: Table) {
+    const running = table.orders?.[0];
+    if (!running && table.status === "FREE") {
+      return "bg-[#e8eaed] text-[#5f6368] border-[#dadce0]";
+    }
+    if (running?.status === "READY" || running?.status === "BILLED") {
+      return "bg-[#d1fae5] text-[#065f46] border-[#6ee7b7]";
+    }
+    if (running?.status === "KOT_SENT" || table.status === "OCCUPIED") {
+      return "bg-[#dbeafe] text-[#1e40af] border-[#93c5fd]";
+    }
+    return "bg-[#fef3c7] text-[#92400e] border-[#fcd34d]";
+  }
+
+  // ---------- TABLE VIEW (PetPooja style) ----------
+  if (screen === "tables") {
+    return (
+      <div className="mx-auto flex h-[calc(100dvh-5.5rem)] max-w-[1600px] flex-col gap-4 md:h-[calc(100dvh-2.5rem)]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold">Table View</h1>
+            <p className="text-sm text-[var(--muted)]">
+              {useCloud
+                ? `Firebase live — phone & PC share tables/orders${
+                    lastSyncAt
+                      ? ` · synced ${new Date(lastSyncAt).toLocaleTimeString()}`
+                      : " · connecting…"
+                  }`
+                : "Tap a table to open the order panel"}
+            </p>
+            {syncError && (
+              <p className="mt-1 text-sm text-[var(--danger)]">{syncError}</p>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={openTakeaway}
+              className="touch-btn flex items-center gap-2 bg-[var(--accent)] px-5 text-white"
+            >
+              <ShoppingBag size={18} />
+              Takeaway
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+          <span className="rounded-full bg-[#e8eaed] px-3 py-1 text-[#5f6368]">
+            Free
+          </span>
+          <span className="rounded-full bg-[#dbeafe] px-3 py-1 text-[#1e40af]">
+            Running
+          </span>
+          <span className="rounded-full bg-[#fef3c7] px-3 py-1 text-[#92400e]">
+            KOT
+          </span>
+          <span className="rounded-full bg-[#d1fae5] px-3 py-1 text-[#065f46]">
+            Ready / Printed
+          </span>
+        </div>
+
+        <div className="pos-scroll flex-1 space-y-6 overflow-y-auto">
+          {areas.map((area) => (
+            <section key={area.id}>
+              <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-[var(--muted)]">
+                {area.name}
+              </h2>
+              <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
+                {area.tables.map((table) => {
+                  const running = table.orders?.[0];
+                  return (
+                    <button
+                      key={table.id}
+                      onClick={() => openTable(table)}
+                      className={`touch-btn flex min-h-[88px] flex-col items-center justify-center border-2 px-2 ${tableTone(table)}`}
+                    >
+                      <div className="text-base font-bold">{table.name}</div>
+                      <div className="text-[11px] opacity-80">{table.capacity} seats</div>
+                      {running && (
+                        <div className="mt-1 text-[10px] font-bold">
+                          #{running.orderNumber || "—"} ·{" "}
+                          {formatCurrency(running.total)}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+
+        {toast && (
+          <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[var(--ink)] px-4 py-2 text-sm text-white md:bottom-6">
+            {toast}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ---------- ORDER PANEL (PetPooja style) ----------
+  return (
+    <div className="mx-auto flex h-[calc(100dvh-5.5rem)] max-w-[1600px] flex-col gap-2 md:h-[calc(100dvh-2.5rem)]">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={backToTables}
+          className="touch-btn flex items-center gap-2 border border-[var(--line)] bg-white px-3"
+        >
+          <ArrowLeft size={18} />
+          Tables
+        </button>
+        <div className="rounded-xl bg-[var(--brand)] px-4 py-2 text-sm font-bold text-white">
+          {mode === "DINE_IN"
+            ? `Dine-in · ${selectedTable?.name || "Table"}`
+            : "Takeaway"}
+          {activeOrderMeta?.orderNumber
+            ? ` · #${activeOrderMeta.orderNumber}`
+            : activeOrderId
+              ? " · Running order"
+              : ""}
+        </div>
+      </div>
+
+      <div className="flex min-h-0 flex-1 gap-2">
+        {/* LEFT: categories like PetPooja */}
+        <aside className="pos-scroll hidden w-40 shrink-0 overflow-y-auto rounded-2xl bg-[#3a3f47] text-white md:block lg:w-48">
+          <button
+            onClick={() => setCategoryId("favorites")}
+            className={`flex w-full items-center gap-2 px-3 py-4 text-left text-sm font-semibold ${
+              categoryId === "favorites" ? "bg-[var(--brand)]" : "hover:bg-white/10"
+            }`}
+          >
+            <UtensilsCrossed size={16} />
+            Favorite Items
+          </button>
+          <button
+            onClick={() => setCategoryId("all")}
+            className={`w-full px-3 py-3 text-left text-sm font-semibold ${
+              categoryId === "all" ? "bg-[var(--brand)]" : "hover:bg-white/10"
+            }`}
+          >
+            All Items
+          </button>
+          {categories.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => setCategoryId(c.id)}
+              className={`w-full border-t border-white/10 px-3 py-3 text-left text-sm font-semibold ${
+                categoryId === c.id ? "bg-[var(--brand)]" : "hover:bg-white/10"
+              }`}
+            >
+              {c.name}
+            </button>
+          ))}
+        </aside>
+
+        {/* CENTER: search + items */}
+        <section className="flex min-w-0 flex-1 flex-col gap-2">
+          <div className="relative">
+            <Search
+              size={18}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]"
+            />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search item"
+              className="h-12 w-full rounded-xl border border-[var(--line)] bg-white pl-10 pr-3 text-base outline-none focus:border-[var(--brand)]"
+              autoFocus
+            />
+          </div>
+
+          <div className="flex gap-2 overflow-x-auto md:hidden">
+            <button
+              onClick={() => setCategoryId("favorites")}
+              className={`touch-btn shrink-0 px-3 text-sm ${
+                categoryId === "favorites"
+                  ? "bg-[var(--brand)] text-white"
+                  : "border border-[var(--line)] bg-white"
+              }`}
+            >
+              Favorites
+            </button>
+            {categories.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => setCategoryId(c.id)}
+                className={`touch-btn shrink-0 px-3 text-sm ${
+                  categoryId === c.id
+                    ? "bg-[var(--brand)] text-white"
+                    : "border border-[var(--line)] bg-white"
+                }`}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+
+          <div className="pos-scroll grid min-h-0 flex-1 auto-rows-min grid-cols-1 content-start gap-2 overflow-y-auto sm:grid-cols-2 xl:grid-cols-3">
+            {items.length === 0 ? (
+              <div className="col-span-full flex h-40 items-center justify-center text-[var(--muted)]">
+                No items found
+              </div>
+            ) : (
+              items.map((item) => (
+                <div
+                  key={item.id}
+                  className="card-surface flex h-fit items-center justify-between gap-3 px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold leading-tight">
+                      {item.name}
+                    </div>
+                    <SourceTag source={item.source} />
+                    {item.variants.length > 0 && (
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--muted)]">
+                        {item.variants.map((v) => v.name).join(" · ")}
+                      </div>
+                    )}
+                    <div className="mt-1 text-sm font-bold text-[var(--brand-dark)]">
+                      {formatCurrency(item.basePrice)}
+                      {item.variants.length > 0 ? "+" : ""}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => onAddClick(item)}
+                    className="touch-btn flex h-10 shrink-0 items-center gap-1 bg-[var(--brand)] px-3 text-sm text-white"
+                  >
+                    <Plus size={16} />
+                    Add
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        {/* RIGHT: cart */}
+        <aside className="card-surface flex w-full shrink-0 flex-col sm:w-[320px] lg:w-[360px]">
+          <div className="border-b border-[var(--line)] p-3">
+            <div className="flex gap-2">
+              <div
+                className={`flex-1 rounded-lg py-2 text-center text-xs font-bold ${
+                  mode === "DINE_IN"
+                    ? "bg-[var(--accent)] text-white"
+                    : "bg-[#f3f4f6] text-[var(--muted)]"
+                }`}
+              >
+                DINE IN
+              </div>
+              <div
+                className={`flex-1 rounded-lg py-2 text-center text-xs font-bold ${
+                  mode === "TAKEAWAY"
+                    ? "bg-[var(--accent)] text-white"
+                    : "bg-[#f3f4f6] text-[var(--muted)]"
+                }`}
+              >
+                TAKEAWAY
+              </div>
+            </div>
+            <div className="mt-2 text-sm text-[var(--muted)]">
+              {mode === "DINE_IN"
+                ? selectedTable
+                  ? `Table ${selectedTable.name}`
+                  : "No table"
+                : "Parcel order"}
+              {sentLines.length > 0 ? ` · ${sentLines.length} sent` : ""}
+            </div>
+          </div>
+
+          <div className="pos-scroll flex-1 space-y-2 overflow-y-auto p-3">
+            {cart.length === 0 ? (
+              <div className="flex h-40 items-center justify-center px-4 text-center text-sm text-[var(--muted)]">
+                No item selected. Please select item from left menu.
+              </div>
+            ) : (
+              cart.map((line) => (
+                <div
+                  key={line.key}
+                  className="rounded-xl border border-[var(--line)] bg-[#fbfcfb] p-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold">
+                        {line.name}
+                        {line.sent && (
+                          <span className="ml-2 text-[10px] font-bold uppercase text-[var(--brand)]">
+                            KOT
+                          </span>
+                        )}
+                      </div>
+                      <SourceTag source={line.source} />
+                      {line.variantName && (
+                        <div className="text-xs text-[var(--muted)]">
+                          {line.variantName}
+                        </div>
+                      )}
+                      <div className="mt-1 text-sm text-[var(--brand-dark)]">
+                        {formatCurrency(line.unitPrice)}
+                      </div>
+                    </div>
+                    <button
+                      disabled={busy}
+                      onClick={() => void removeLine(line)}
+                      className="rounded-lg p-2 text-[var(--danger)] hover:bg-red-50"
+                      title="Remove"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    {!line.sent ? (
+                      <>
+                        <button
+                          className="touch-btn h-10 w-10 border border-[var(--line)] bg-white"
+                          onClick={() => updateQty(line.key, -1)}
+                        >
+                          <Minus size={16} className="mx-auto" />
+                        </button>
+                        <div className="min-w-8 text-center font-bold">
+                          {line.quantity}
+                        </div>
+                        <button
+                          className="touch-btn h-10 w-10 border border-[var(--line)] bg-white"
+                          onClick={() => updateQty(line.key, 1)}
+                        >
+                          <Plus size={16} className="mx-auto" />
+                        </button>
+                      </>
+                    ) : (
+                      <div className="text-sm text-[var(--muted)]">
+                        Qty {line.quantity}
+                      </div>
+                    )}
+                    <div className="ml-auto font-bold">
+                      {formatCurrency(line.unitPrice * line.quantity)}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-2 border-t border-[var(--line)] p-3">
+            {mode === "TAKEAWAY" && (
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="Name"
+                  className="h-10 rounded-xl border border-[var(--line)] px-3 text-sm"
+                />
+                <input
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  placeholder="Phone"
+                  className="h-10 rounded-xl border border-[var(--line)] px-3 text-sm"
+                />
+              </div>
+            )}
+            <div className="flex justify-between text-sm">
+              <span className="text-[var(--muted)]">Subtotal</span>
+              <span>{formatCurrency(subtotal)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <span className="text-[var(--muted)]">Discount</span>
+              <input
+                type="number"
+                min={0}
+                value={discount || ""}
+                onChange={(e) =>
+                  setDiscount(Math.max(0, Number(e.target.value) || 0))
+                }
+                className="h-9 w-24 rounded-lg border border-[var(--line)] px-2 text-right"
+              />
+            </div>
+            {mode === "TAKEAWAY" && (
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <label htmlFor="packaging-fee" className="text-[var(--muted)]">
+                  Packaging
+                </label>
+                <input
+                  id="packaging-fee"
+                  type="number"
+                  min={0}
+                  value={packagingInput}
+                  onChange={(e) => setPackagingInput(e.target.value)}
+                  className="h-9 w-24 rounded-lg border border-[var(--line)] px-2 text-right"
+                />
+              </div>
+            )}
+            <div className="flex justify-between text-xl font-bold">
+              <span>Total</span>
+              <span>{formatCurrency(total)}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                disabled={busy}
+                onClick={() => void placeAndMaybePay(false)}
+                className="touch-btn bg-[#e8f3f1] text-[var(--brand-dark)]"
+              >
+                KOT
+              </button>
+              <button
+                disabled={busy || cart.length === 0}
+                onClick={() => setPayOpen(true)}
+                className="touch-btn bg-[var(--accent)] text-white"
+              >
+                Pay & Print
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      {variantPicker && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+          <div className="card-surface w-full max-w-md p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-lg font-bold">{variantPicker.name}</h3>
+              <button onClick={() => setVariantPicker(null)} className="p-2">
+                <X size={20} />
+              </button>
+            </div>
+            <div className="grid gap-2">
+              {variantPicker.variants.map((v) => (
+                <button
+                  key={v.id}
+                  onClick={() => addItem(variantPicker, v)}
+                  className="touch-btn flex items-center justify-between border border-[var(--line)] bg-[#f8faf9] px-4"
+                >
+                  <span className="font-semibold">{v.name}</span>
+                  <span className="flex items-center gap-3">
+                    <span className="font-bold">
+                      {formatCurrency(variantPicker.basePrice + v.priceDelta)}
+                    </span>
+                    <span className="rounded-lg bg-[var(--brand)] px-3 py-1 text-sm text-white">
+                      Add
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {payOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+          <div className="card-surface w-full max-w-md p-4">
+            <div className="mb-1 text-lg font-bold">Collect payment</div>
+            <div className="mb-4 text-3xl font-bold text-[var(--brand-dark)]">
+              {formatCurrency(total)}
+            </div>
+            <div className="mb-4 grid grid-cols-3 gap-2">
+              {(["CASH", "UPI", "CARD"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setPayMethod(m)}
+                  className={`touch-btn ${
+                    payMethod === m
+                      ? "bg-[var(--brand)] text-white"
+                      : "border border-[var(--line)] bg-white"
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                className="touch-btn border border-[var(--line)]"
+                onClick={() => setPayOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                disabled={busy}
+                className="touch-btn bg-[var(--accent)] text-white"
+                onClick={() => void placeAndMaybePay(true)}
+              >
+                Confirm
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[var(--ink)] px-4 py-2 text-sm text-white md:bottom-6">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

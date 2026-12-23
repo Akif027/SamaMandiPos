@@ -1,0 +1,1 @@
+globalThis.__RSC_MANIFEST=(globalThis.__RSC_MANIFEST||{});globalThis.__RSC_MANIFEST["/api/reports/day-end/route"]={"moduleLoading":{"prefix":"/_next/"},"ssrModuleMapping":{},"edgeSSRModuleMapping":{},"clientModules":{},"entryCSSFiles":{"G:\\Github\\SamaMandiPos\\src\\app\\api\\reports\\day-end\\route":[]},"rscModuleMapping":{},"edgeRscModuleMapping":{}};

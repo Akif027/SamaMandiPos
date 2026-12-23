@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f4f7f5;
+  --surface: #ffffff;
+  --ink: #14201b;
+  --muted: #5b6b63;
+  --line: #d7e0db;
+  --brand: #0f766e;
+  --brand-dark: #0b5a54;
+  --accent: #c2410c;
+  --ok: #15803d;
+  --warn: #b45309;
+  --danger: #b91c1c;
+  --free: #dcfce7;
+  --occupied: #ffedd5;
+  --ready: #dbeafe;
+}
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--ink);
+  --font-sans: var(--font-sans);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans), "Segoe UI", sans-serif;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+.pos-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b8 transparent;
+}
+
+.touch-btn {
+  min-height: 48px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  font-weight: 600;
+  transition: transform 0.08s ease, background 0.15s ease;
+}
+
+.touch-btn:active {
+  transform: scale(0.98);
+}
+
+.card-surface {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+
+.bg-brand {
+  background: var(--brand);
+}
+
+.bg-brand-dark {
+  background: var(--brand-dark);
+}
+
+.text-brand {
+  color: var(--brand);
+}
+
+.text-brand-dark {
+  color: var(--brand-dark);
+}
+
+.text-muted {
+  color: var(--muted);
+}
+
+.text-danger {
+  color: var(--danger);
+}
+
+.border-line {
+  border-color: var(--line);
+}
