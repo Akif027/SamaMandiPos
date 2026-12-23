@@ -45,6 +45,30 @@ export async function deductStockForOrder(orderId: string) {
   }
 }
 
+/** Put back what a deleted bill had used */
+export async function restoreStockForOrder(orderId: string) {
+  const used = await prisma.stockMovement.findMany({
+    where: { orderId, type: "SALE" },
+  });
+  for (const move of used) {
+    await prisma.$transaction([
+      prisma.rawMaterial.update({
+        where: { id: move.rawMaterialId },
+        data: { currentStock: { increment: -move.quantity } },
+      }),
+      prisma.stockMovement.create({
+        data: {
+          rawMaterialId: move.rawMaterialId,
+          type: "ADJUSTMENT",
+          quantity: -move.quantity,
+          note: "Bill deleted",
+          orderId,
+        },
+      }),
+    ]);
+  }
+}
+
 export async function getLowStockItems() {
   const materials = await prisma.rawMaterial.findMany({ where: { active: true } });
   return materials.filter((m) => m.currentStock <= m.lowStockAlert);

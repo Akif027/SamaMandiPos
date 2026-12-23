@@ -800,6 +800,27 @@ export async function settleCloudOrder(
   return updated;
 }
 
+/**
+ * Take a settled bill out of sales on every device. The record stays in
+ * Firebase, marked with who deleted it. Fails when offline.
+ */
+export async function deleteCloudBill(orderId: string, deletedBy: string) {
+  const db = dbOrThrow();
+  const ref = oDoc(db, "orders", orderId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.data()?.status !== "SETTLED") {
+      throw new Error("This bill is no longer in settled bills");
+    }
+    tx.update(ref, {
+      status: "DELETED",
+      deletedBy,
+      deletedAt: new Date().toISOString(),
+      updatedAt: Date.now(),
+    });
+  });
+}
+
 export async function markCloudItemReady(orderId: string, itemId?: string) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);

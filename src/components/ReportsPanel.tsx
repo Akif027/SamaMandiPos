@@ -4,17 +4,18 @@ import { useCallback, useEffect, useState } from "react";
 import { formatMoney } from "@/lib/print";
 import { formatCurrency } from "@/lib/utils";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
-import { loadCloudDayOrders } from "@/lib/cloud/pos";
+import { deleteCloudBill, loadCloudDayOrders } from "@/lib/cloud/pos";
 import {
   buildDayReport,
   type DaySummary,
   type ItemSale,
+  type SettledBill,
   type SourceSales,
 } from "@/lib/dayReport";
 import { OWN_SOURCE_ID } from "@/lib/sources";
 import { downloadSalesPdf } from "@/lib/salesPdf";
 import { SourceTag } from "@/components/SourceTag";
-import { Download } from "lucide-react";
+import { Download, Trash2 } from "lucide-react";
 
 const useCloud = isFirebaseConfigured();
 
@@ -22,6 +23,7 @@ type Report = {
   summary: DaySummary;
   sources: SourceSales[];
   topItems: ItemSale[];
+  bills: SettledBill[];
 };
 
 /** Bills live in Firebase when it is configured — build the report from there. */
@@ -48,7 +50,21 @@ async function loadCloudReport(): Promise<Report> {
   );
 }
 
-export function ReportsPanel() {
+function postJson(url: string, body: unknown) {
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function ReportsPanel({
+  userName,
+  canDeleteBills,
+}: {
+  userName: string;
+  canDeleteBills: boolean;
+}) {
   const [businessDate, setBusinessDate] = useState("");
   const [report, setReport] = useState<Report | null>(null);
   const [closed, setClosed] = useState<unknown>(null);
@@ -98,6 +114,47 @@ export function ReportsPanel() {
     }
   }
 
+  /** Remove a settled bill (a mistake or a test) from today's sales. */
+  async function deleteBill(bill: SettledBill) {
+    const label = `bill #${bill.orderNumber ?? "-"} (${bill.table}, ${formatMoney(bill.total)})`;
+    if (!window.confirm(`Delete ${label}? It will be removed from today's sales.`)) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      if (useCloud) {
+        await deleteCloudBill(bill.id, userName);
+      } else {
+        const res = await postJson("/api/orders", {
+          action: "deleteBill",
+          orderId: bill.id,
+        });
+        if (!res.ok) throw new Error((await res.json()).error);
+      }
+      const latest = await load();
+      // A closed day has its totals saved, so save them again without this bill
+      if (closed) {
+        const res =
+          latest &&
+          (await postJson(
+            "/api/reports/day-end",
+            useCloud ? { cloudSummary: latest.summary } : {}
+          ));
+        if (!res?.ok) {
+          setMessage(`Deleted ${label}, but the closed day total was not updated`);
+          return;
+        }
+      }
+      setMessage(`Deleted ${label}`);
+    } catch (error) {
+      setMessage(
+        `Could not delete ${label}. ${error instanceof Error ? error.message : "Please try again"}`
+      );
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function closeDay() {
     setBusy(true);
     setMessage("");
@@ -136,7 +193,7 @@ export function ReportsPanel() {
     );
   }
 
-  const { summary, sources, topItems } = report;
+  const { summary, sources, topItems, bills } = report;
   const cards = [
     { label: "Total sales", value: formatCurrency(summary.totalSales) },
     { label: "Orders", value: String(summary.orderCount) },
@@ -215,6 +272,55 @@ export function ReportsPanel() {
             onDownload={() => void downloadPdf(s.id)}
           />
         ))}
+      </div>
+
+      <div className="card-surface overflow-hidden">
+        <div className="border-b border-[var(--line)] px-4 py-3">
+          <div className="font-bold">Settled bills today</div>
+          {canDeleteBills && (
+            <div className="text-sm text-[var(--muted)]">
+              Delete a test or mistaken bill to take it out of sales and PDFs
+            </div>
+          )}
+        </div>
+        {bills.length === 0 ? (
+          <div className="p-6 text-sm text-[var(--muted)]">No settled bills yet</div>
+        ) : (
+          bills.map((bill) => (
+            <div
+              key={bill.id}
+              className="flex items-center justify-between gap-3 border-b border-[var(--line)] px-4 py-3"
+            >
+              <div className="min-w-0">
+                <div className="font-semibold">
+                  #{bill.orderNumber ?? "-"} · {bill.table}
+                </div>
+                <div className="text-xs text-[var(--muted)]">
+                  {bill.time &&
+                    new Date(bill.time).toLocaleTimeString("en-IN", {
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}{" "}
+                  · {bill.payMethod}
+                </div>
+                <div className="text-sm text-[var(--muted)]">{bill.items}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-3">
+                <div className="font-bold">{formatMoney(bill.total)}</div>
+                {canDeleteBills && (
+                  <button
+                    disabled={busy}
+                    onClick={() => void deleteBill(bill)}
+                    className="touch-btn flex items-center gap-2 border border-[var(--line)] bg-white px-3 text-sm text-[var(--danger)] disabled:opacity-60"
+                  >
+                    <Trash2 size={16} />
+                    Delete
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
       <div className="card-surface overflow-hidden">

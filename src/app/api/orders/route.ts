@@ -8,7 +8,8 @@ import {
   recomputeTotals,
 } from "@/lib/orders";
 import { todayBusinessDate } from "@/lib/utils";
-import { deductStockForOrder } from "@/lib/inventory";
+import { deductStockForOrder, restoreStockForOrder } from "@/lib/inventory";
+import { canDeleteBills } from "@/lib/roles";
 
 /** Amount typed by the cashier, or null when missing or not valid. */
 function parseAmount(value: unknown) {
@@ -448,6 +449,34 @@ export async function POST(req: Request) {
       },
     });
 
+    return NextResponse.json({ ok: true });
+  }
+
+  if (action === "deleteBill") {
+    if (!canDeleteBills(session.role)) {
+      return NextResponse.json({ error: "Only Owner can delete bills" }, { status: 403 });
+    }
+    const { orderId } = body as { orderId: string };
+    // Matching on SETTLED means a bill can only be deleted once
+    const { count } = await prisma.order.updateMany({
+      where: { id: String(orderId || ""), status: "SETTLED" },
+      data: { status: "DELETED", cancelledAt: new Date(), cancelReason: "Bill deleted" },
+    });
+    if (!count) {
+      return NextResponse.json(
+        { error: "This bill is no longer in settled bills" },
+        { status: 400 }
+      );
+    }
+    await restoreStockForOrder(orderId);
+    await prisma.auditLog.create({
+      data: {
+        userId: session.id,
+        action: "BILL_DELETE",
+        entity: "Order",
+        entityId: orderId,
+      },
+    });
     return NextResponse.json({ ok: true });
   }
 

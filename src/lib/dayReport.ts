@@ -1,6 +1,7 @@
 import { getSource, OWN_SOURCE_ID, SOURCES } from "./sources";
 
 export type ReportOrder = {
+  id: string;
   status: string;
   orderNumber?: number;
   type?: string;
@@ -73,6 +74,17 @@ export type SourceSales = {
   lines: SaleLine[];
 };
 
+/** One settled bill, newest first in the report */
+export type SettledBill = {
+  id: string;
+  time: string | null;
+  orderNumber: number | null;
+  table: string;
+  payMethod: string;
+  items: string;
+  total: number;
+};
+
 const OPEN_STATUSES = ["OPEN", "KOT_SENT", "READY", "BILLED"];
 
 const toPaise = (rupees: number) => Math.round((rupees || 0) * 100);
@@ -117,6 +129,7 @@ export function buildDayReport(
     lines: [] as SaleLine[],
   }));
   const itemSales = new Map<string, ItemSale>();
+  const bills: SettledBill[] = [];
 
   for (const order of settled) {
     for (const p of order.payments) {
@@ -131,6 +144,21 @@ export function buildDayReport(
       order.type === "TAKEAWAY"
         ? "Takeaway"
         : order.tableName || order.table?.name || "-";
+
+    bills.push({
+      id: order.id,
+      time,
+      orderNumber: order.orderNumber ?? null,
+      table,
+      payMethod: order.payments.map((p) => p.method).join(" + "),
+      items: order.items
+        .map(
+          (i) =>
+            `${i.quantity} × ${i.name}${i.variantName ? ` (${i.variantName})` : ""}`
+        )
+        .join(", "),
+      total: order.total,
+    });
 
     const billSales = SOURCES.map(() => 0);
     for (const item of order.items) {
@@ -212,5 +240,7 @@ export function buildDayReport(
     };
   });
 
-  return { summary, sources, topItems: items.slice(0, 10) };
+  bills.sort((a, b) => (b.time || "").localeCompare(a.time || ""));
+
+  return { summary, sources, topItems: items.slice(0, 10), bills };
 }

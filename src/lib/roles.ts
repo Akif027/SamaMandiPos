@@ -10,6 +10,11 @@ export function canManageStaff(role: string) {
   return role === "OWNER";
 }
 
+/** Deleting a paid bill hides money that was taken, so only the Owner can */
+export function canDeleteBills(role: string) {
+  return role === "OWNER";
+}
+
 export function canEditMenu(role: string) {
   return role === "OWNER" || role === "MANAGER";
 }

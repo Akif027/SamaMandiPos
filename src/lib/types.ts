@@ -7,6 +7,7 @@ export type OrderStatus =
   | "READY"
   | "BILLED"
   | "SETTLED"
+  | "DELETED"
   | "CANCELLED";
 export type PaymentMethod = "CASH" | "UPI" | "CARD" | "SPLIT";
 export type StockMovementType =
