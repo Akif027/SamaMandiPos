@@ -1,9 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { kitchenTicketHtml, listPrinters, printHtml } from "@/lib/print";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  kitchenTicketHtml,
+  listPrinters,
+  parseWifiPrinter,
+  printHtml,
+  wifiPrinterValue,
+} from "@/lib/print";
+import { buildKitchenTicket } from "@/lib/escpos";
 import { StaffAccessPanel } from "@/components/StaffAccessPanel";
 import { FirebaseSyncPanel } from "@/components/FirebaseSyncPanel";
+import { isFirebaseConfigured } from "@/lib/firebase/client";
+import { loadBusyTableIds, syncCloudFloor } from "@/lib/cloud/pos";
+import { Pencil, Trash2 } from "lucide-react";
 
 type Area = {
   id: string;
@@ -12,6 +22,118 @@ type Area = {
 };
 
 type PrinterOption = { name: string; isDefault?: boolean };
+
+function PrinterChoice({
+  label,
+  value,
+  printers,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  printers: PrinterOption[];
+  onChange: (value: string) => void;
+}) {
+  const wifi = parseWifiPrinter(value);
+  const [wifiMode, setWifiMode] = useState(Boolean(wifi));
+  const [host, setHost] = useState(wifi?.host || "");
+  const [port, setPort] = useState(String(wifi?.port || 9100));
+  const windowsName = useRef(wifi ? "" : value);
+
+  // Settings load after this box first appears
+  useEffect(() => {
+    const saved = parseWifiPrinter(value);
+    if (saved) {
+      setWifiMode(true);
+      setHost(saved.host);
+      setPort(String(saved.port));
+      return;
+    }
+    if (!value.startsWith("wifi:")) {
+      windowsName.current = value;
+      setWifiMode(false);
+    }
+  }, [value, windowsName]);
+
+  return (
+    <div className="space-y-2 text-sm">
+      <span className="font-semibold">{label}</span>
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setWifiMode(false);
+            onChange(windowsName.current);
+          }}
+          className={`touch-btn ${wifiMode ? "border border-[var(--line)] bg-white" : "bg-[var(--brand)] text-white"}`}
+        >
+          Windows printer
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!wifiMode) windowsName.current = value;
+            setWifiMode(true);
+            onChange(wifiPrinterValue(host || "192.168.1.100", Number(port) || 9100));
+          }}
+          className={`touch-btn ${wifiMode ? "bg-[var(--brand)] text-white" : "border border-[var(--line)] bg-white"}`}
+        >
+          Wi-Fi
+        </button>
+      </div>
+      {wifiMode ? (
+        <div className="grid grid-cols-[1fr_6rem] gap-2">
+          <input
+            value={host}
+            onChange={(e) => {
+              const next = e.target.value.replace(/\s/g, "");
+              setHost(next);
+              onChange(wifiPrinterValue(next, Number(port) || 9100));
+            }}
+            placeholder="Printer IP, e.g. 192.168.1.50"
+            className="h-12 rounded-xl border border-[var(--line)] px-3"
+          />
+          <input
+            value={port}
+            onChange={(e) => {
+              setPort(e.target.value);
+              onChange(wifiPrinterValue(host, Number(e.target.value) || 9100));
+            }}
+            placeholder="9100"
+            className="h-12 rounded-xl border border-[var(--line)] px-3"
+          />
+          <p className="col-span-2 text-[var(--muted)]">
+            Same Wi-Fi as this PC. Most receipt printers use port 9100.
+          </p>
+        </div>
+      ) : (
+        <>
+          <select
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            className="h-12 w-full rounded-xl border border-[var(--line)] bg-white px-3"
+          >
+            <option value="">System default</option>
+            {printers.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+                {p.isDefault ? " (default)" : ""}
+              </option>
+            ))}
+          </select>
+          {printers.length === 0 && (
+            <input
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              placeholder="Or type Windows printer name"
+              className="h-11 w-full rounded-xl border border-[var(--line)] px-3"
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 export function SettingsPanel() {
   const [areas, setAreas] = useState<Area[]>([]);
@@ -29,6 +151,13 @@ export function SettingsPanel() {
   const [outletAddress, setOutletAddress] = useState("");
   const [outletContact, setOutletContact] = useState("");
   const [savingPrinters, setSavingPrinters] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<{
+    kind: "area" | "table";
+    id: string;
+    name: string;
+    capacity: string;
+  } | null>(null);
 
   const load = useCallback(async () => {
     const [tablesRes, settingsRes] = await Promise.all([
@@ -38,8 +167,11 @@ export function SettingsPanel() {
     const tables = await tablesRes.json();
     const settingsData = await settingsRes.json();
     const s = settingsData.settings || {};
-    setAreas(tables.areas || []);
-    setSelectedArea((current) => current || tables.areas?.[0]?.id || "");
+    const nextAreas: Area[] = tables.areas || [];
+    setAreas(nextAreas);
+    setSelectedArea((current) =>
+      nextAreas.some((a) => a.id === current) ? current : nextAreas[0]?.id || ""
+    );
     setCounterPrinter(s["printer.counter"] || "");
     setKitchenPrinter(s["printer.kitchen"] || "");
     setPrintingOn(s["printer.enabled"] !== "0");
@@ -53,46 +185,104 @@ export function SettingsPanel() {
     void listPrinters().then(setPrinters);
   }, [load]);
 
+  /** Save a layout change, then copy the layout to Firebase. Returns an error, or "". */
+  async function changeLayout(body: Record<string, unknown>) {
+    setBusy(true);
+    try {
+      const busyTableIds = isFirebaseConfigured() ? await loadBusyTableIds() : [];
+      const res = await fetch("/api/tables", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, busyTableIds }),
+      });
+      const data = await res.json();
+      if (!res.ok) return data.error || "Could not save the layout";
+      const latest = await (await fetch("/api/tables")).json();
+      await load();
+      if (!isFirebaseConfigured()) return "";
+      try {
+        await Promise.race([
+          syncCloudFloor(latest.areas || []),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("timeout")), 8000)
+          ),
+        ]);
+        return "";
+      } catch {
+        return "Saved on this PC, but phones were not updated. Check the internet, then press Re-upload in the Firebase section";
+      }
+    } catch (error) {
+      return error instanceof Error
+        ? error.message
+        : "Could not check which tables are busy. Check the internet and try again";
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function addArea() {
     if (!areaName.trim()) return;
-    const res = await fetch("/api/tables", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "addArea", name: areaName.trim() }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setMessage(data.error || "Failed");
+    const error = await changeLayout({ action: "addArea", name: areaName.trim() });
+    if (error) {
+      setMessage(error);
       return;
     }
+    setMessage(`Area "${areaName.trim()}" added`);
     setAreaName("");
-    setMessage(`Area "${data.area.name}" added`);
-    await load();
   }
 
   async function addTables() {
     if (!selectedArea) return;
-    const res = await fetch("/api/tables", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "addTables",
-        areaId: selectedArea,
-        count,
-        prefix,
-        capacity,
-      }),
+    const error = await changeLayout({
+      action: "addTables",
+      areaId: selectedArea,
+      count,
+      prefix,
+      capacity,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      setMessage(data.error || "Failed");
+    setMessage(error || `Added ${count} tables`);
+  }
+
+  async function saveEdit() {
+    if (!editing) return;
+    const error = await changeLayout(
+      editing.kind === "area"
+        ? { action: "updateArea", id: editing.id, name: editing.name }
+        : {
+            action: "updateTable",
+            id: editing.id,
+            name: editing.name,
+            capacity: Number(editing.capacity),
+          }
+    );
+    if (error) {
+      setMessage(error);
       return;
     }
-    setMessage(`Added ${data.added} tables`);
-    await load();
+    setEditing(null);
+    setMessage("Layout updated");
+  }
+
+  async function remove(kind: "area" | "table", id: string, label: string) {
+    if (!window.confirm(`Delete ${label}? Past bills keep their table name.`)) return;
+    const error = await changeLayout({
+      action: kind === "area" ? "deleteArea" : "deleteTable",
+      id,
+    });
+    setMessage(error || `Deleted ${label}`);
   }
 
   async function savePrinters() {
+    for (const [label, value] of [
+      ["Counter", counterPrinter],
+      ["Kitchen", kitchenPrinter],
+    ] as const) {
+      const wifi = parseWifiPrinter(value);
+      if (wifi && !wifi.host) {
+        setMessage(`${label} Wi-Fi printer needs an IP address`);
+        return;
+      }
+    }
     setSavingPrinters(true);
     try {
       const res = await fetch("/api/settings", {
@@ -125,7 +315,7 @@ export function SettingsPanel() {
       <div>
         <h1 className="text-2xl font-bold">Settings</h1>
         <p className="text-sm text-[var(--muted)]">
-          Flexible outlet size — add areas and tables as you grow
+          Add, rename or delete areas and tables. A table with a running bill cannot be deleted.
         </p>
       </div>
 
@@ -192,54 +382,18 @@ export function SettingsPanel() {
           </span>
         </label>
         <div className="grid gap-3 md:grid-cols-2">
-          <label className="block space-y-1 text-sm">
-            <span className="font-semibold">Counter / bill printer</span>
-            <select
-              value={counterPrinter}
-              onChange={(e) => setCounterPrinter(e.target.value)}
-              className="h-12 w-full rounded-xl border border-[var(--line)] bg-white px-3"
-            >
-              <option value="">System default</option>
-              {printers.map((p) => (
-                <option key={`c-${p.name}`} value={p.name}>
-                  {p.name}
-                  {p.isDefault ? " (default)" : ""}
-                </option>
-              ))}
-            </select>
-            {printers.length === 0 && (
-              <input
-                value={counterPrinter}
-                onChange={(e) => setCounterPrinter(e.target.value)}
-                placeholder="Or type Windows printer name"
-                className="mt-2 h-11 w-full rounded-xl border border-[var(--line)] px-3"
-              />
-            )}
-          </label>
-          <label className="block space-y-1 text-sm">
-            <span className="font-semibold">Kitchen / KOT printer</span>
-            <select
-              value={kitchenPrinter}
-              onChange={(e) => setKitchenPrinter(e.target.value)}
-              className="h-12 w-full rounded-xl border border-[var(--line)] bg-white px-3"
-            >
-              <option value="">System default</option>
-              {printers.map((p) => (
-                <option key={`k-${p.name}`} value={p.name}>
-                  {p.name}
-                  {p.isDefault ? " (default)" : ""}
-                </option>
-              ))}
-            </select>
-            {printers.length === 0 && (
-              <input
-                value={kitchenPrinter}
-                onChange={(e) => setKitchenPrinter(e.target.value)}
-                placeholder="Or type Windows printer name"
-                className="mt-2 h-11 w-full rounded-xl border border-[var(--line)] px-3"
-              />
-            )}
-          </label>
+          <PrinterChoice
+            label="Counter / bill printer"
+            value={counterPrinter}
+            printers={printers}
+            onChange={setCounterPrinter}
+          />
+          <PrinterChoice
+            label="Kitchen / KOT printer"
+            value={kitchenPrinter}
+            printers={printers}
+            onChange={setKitchenPrinter}
+          />
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -254,7 +408,7 @@ export function SettingsPanel() {
             className="touch-btn border border-[var(--line)] bg-white px-5"
             onClick={() => {
               void (async () => {
-                const html = kitchenTicketHtml({
+                const ticket = {
                   outlet: {
                     name: outletName || "Sama Mandi",
                     address: outletAddress,
@@ -264,11 +418,12 @@ export function SettingsPanel() {
                   type: "DINE_IN",
                   tableName: "TEST",
                   items: [{ name: "Kitchen print test", quantity: 1 }],
-                });
+                };
                 const result = await printHtml(
-                  html,
+                  kitchenTicketHtml(ticket),
                   kitchenPrinter || undefined,
-                  true
+                  true,
+                  buildKitchenTicket(ticket)
                 );
                 setMessage(
                   result.ok
@@ -292,7 +447,11 @@ export function SettingsPanel() {
             placeholder="e.g. Rooftop"
             className="h-12 w-full rounded-xl border border-[var(--line)] px-3"
           />
-          <button onClick={() => void addArea()} className="touch-btn w-full bg-[var(--brand)] text-white">
+          <button
+            disabled={busy}
+            onClick={() => void addArea()}
+            className="touch-btn w-full bg-[var(--brand)] text-white disabled:opacity-60"
+          >
             Add area
           </button>
         </div>
@@ -335,7 +494,11 @@ export function SettingsPanel() {
               placeholder="Seats"
             />
           </div>
-          <button onClick={() => void addTables()} className="touch-btn w-full bg-[var(--ink)] text-white">
+          <button
+            disabled={busy || !selectedArea}
+            onClick={() => void addTables()}
+            className="touch-btn w-full bg-[var(--ink)] text-white disabled:opacity-60"
+          >
             Add tables
           </button>
         </div>
@@ -343,26 +506,121 @@ export function SettingsPanel() {
 
       <div className="card-surface overflow-hidden">
         <div className="border-b border-[var(--line)] px-4 py-3 font-bold">Current layout</div>
+        {areas.length === 0 && (
+          <div className="px-4 py-6 text-sm text-[var(--muted)]">No areas yet. Add one above.</div>
+        )}
         {areas.map((area) => (
           <div key={area.id} className="border-b border-[var(--line)] px-4 py-4">
-            <div className="mb-2 font-semibold">
-              {area.name}{" "}
-              <span className="text-sm font-normal text-[var(--muted)]">
-                ({area.tables.length} tables)
-              </span>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold">
+                {area.name}{" "}
+                <span className="text-sm font-normal text-[var(--muted)]">
+                  ({area.tables.length} tables)
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    setEditing({ kind: "area", id: area.id, name: area.name, capacity: "" })
+                  }
+                  className="touch-btn flex h-10 items-center gap-1 border border-[var(--line)] bg-white px-3 text-sm"
+                >
+                  <Pencil size={14} />
+                  Rename
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => void remove("area", area.id, area.name)}
+                  className="touch-btn flex h-10 items-center gap-1 border border-[var(--line)] bg-white px-3 text-sm text-[var(--danger)]"
+                >
+                  <Trash2 size={14} />
+                  Delete
+                </button>
+              </div>
             </div>
             <div className="flex flex-wrap gap-2">
               {area.tables.map((t) => (
                 <div
                   key={t.id}
-                  className="rounded-xl bg-[#f3f7f5] px-3 py-2 text-sm font-semibold"
+                  className="flex items-center gap-1 rounded-xl bg-[#f3f7f5] py-1 pl-3 pr-1 text-sm font-semibold"
                 >
                   {t.name} · {t.capacity}p
+                  <button
+                    disabled={busy}
+                    title={`Edit ${t.name}`}
+                    onClick={() =>
+                      setEditing({
+                        kind: "table",
+                        id: t.id,
+                        name: t.name,
+                        capacity: String(t.capacity),
+                      })
+                    }
+                    className="rounded-lg p-2 hover:bg-white"
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    disabled={busy}
+                    title={`Delete ${t.name}`}
+                    onClick={() => void remove("table", t.id, `table ${t.name}`)}
+                    className="rounded-lg p-2 text-[var(--danger)] hover:bg-white"
+                  >
+                    <Trash2 size={14} />
+                  </button>
                 </div>
               ))}
             </div>
           </div>
         ))}
+
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+          <div className="card-surface w-full max-w-sm space-y-3 p-4">
+            <h3 className="text-lg font-bold">
+              {editing.kind === "area" ? "Rename area" : "Edit table"}
+            </h3>
+            <label className="block text-sm">
+              <span className="font-semibold">Name</span>
+              <input
+                value={editing.name}
+                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                className="mt-1 h-12 w-full rounded-xl border border-[var(--line)] px-3"
+                autoFocus
+              />
+            </label>
+            {editing.kind === "table" && (
+              <label className="block text-sm">
+                <span className="font-semibold">Seats</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={editing.capacity}
+                  onChange={(e) => setEditing({ ...editing, capacity: e.target.value })}
+                  className="mt-1 h-12 w-full rounded-xl border border-[var(--line)] px-3"
+                />
+              </label>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => setEditing(null)}
+                className="touch-btn border border-[var(--line)] bg-white"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => void saveEdit()}
+                className="touch-btn bg-[var(--brand)] text-white disabled:opacity-60"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       </div>
 
       <div className="card-surface space-y-2 p-4 text-sm text-[var(--muted)]">

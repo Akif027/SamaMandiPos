@@ -288,16 +288,15 @@ export async function bootstrapOutletToFirebase(payload: {
       { merge: true }
     );
     for (const table of area.tables) {
+      // Status is left alone, so re-uploading never frees a table that is running
       batch.set(
         oDoc(db, "tables", table.id),
         {
           name: table.name,
           capacity: table.capacity,
-          status: table.status || "FREE",
           areaId: area.id,
           sortOrder: table.sortOrder,
           active: table.active !== false,
-          currentOrderId: null,
         },
         { merge: true }
       );
@@ -455,8 +454,84 @@ function buildAreas(
     }));
 }
 
+const OPEN_STATUSES = ["OPEN", "KOT_SENT", "READY", "BILLED"];
+
+/** Tables with a bill still running, so the layout editor will not remove them. */
+export async function loadBusyTableIds() {
+  const snap = await getDocs(oCol(dbOrThrow(), "orders"));
+  const ids = new Set<string>();
+  for (const d of snap.docs) {
+    const order = d.data();
+    if (order.tableId && OPEN_STATUSES.includes(order.status)) ids.add(order.tableId);
+  }
+  return [...ids];
+}
+
+/** Takeaways that are sent but not paid yet, oldest first. */
+export async function loadOpenTakeaways(): Promise<CloudOrder[]> {
+  const snap = await getDocs(oCol(dbOrThrow(), "orders"));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }))
+    .filter((o) => o.type === "TAKEAWAY" && OPEN_STATUSES.includes(o.status))
+    .sort((a, b) => (a.orderNumber || 0) - (b.orderNumber || 0));
+}
+
+/**
+ * Copy the floor layout to Firebase so every phone and PC shows the same tables.
+ * Existing tables keep their status, and tables or areas no longer on the PC
+ * are hidden rather than deleted.
+ */
+export async function syncCloudFloor(
+  areas: Array<{
+    id: string;
+    name: string;
+    sortOrder?: number;
+    tables: Array<{ id: string; name: string; capacity: number; sortOrder?: number }>;
+  }>
+) {
+  const db = dbOrThrow();
+  const [cloudAreas, cloudTables] = await Promise.all([
+    getDocs(oCol(db, "areas")),
+    getDocs(oCol(db, "tables")),
+  ]);
+  const areaIds = new Set(areas.map((a) => a.id));
+  const tableIds = new Set(areas.flatMap((a) => a.tables.map((t) => t.id)));
+  const known = new Set(cloudTables.docs.map((d) => d.id));
+  const batch = writeBatch(db);
+
+  areas.forEach((area, index) => {
+    batch.set(
+      oDoc(db, "areas", area.id),
+      { name: area.name, sortOrder: area.sortOrder || index + 1, active: true },
+      { merge: true }
+    );
+    area.tables.forEach((table, i) => {
+      batch.set(
+        oDoc(db, "tables", table.id),
+        {
+          name: table.name,
+          capacity: table.capacity,
+          areaId: area.id,
+          sortOrder: table.sortOrder || i + 1,
+          active: true,
+          ...(known.has(table.id) ? {} : { status: "FREE", currentOrderId: null }),
+        },
+        { merge: true }
+      );
+    });
+  });
+  for (const d of cloudAreas.docs) {
+    if (!areaIds.has(d.id)) batch.set(d.ref, { active: false }, { merge: true });
+  }
+  for (const d of cloudTables.docs) {
+    if (!tableIds.has(d.id)) batch.set(d.ref, { active: false }, { merge: true });
+  }
+  await batch.commit();
+}
+
 export function subscribeCloudFloor(
   onData: (areas: ReturnType<typeof buildAreas>) => void,
+  onTakeaways?: (orders: CloudOrder[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured()) return null;
@@ -492,11 +567,15 @@ export function subscribeCloudFloor(
   const unsubOrders = onSnapshot(
     oCol(db, "orders"),
     (snap) => {
-      orders = snap.docs
+      const open = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }))
-        .filter((o) =>
-          ["OPEN", "KOT_SENT", "READY", "BILLED"].includes(o.status)
-        );
+        .filter((o) => OPEN_STATUSES.includes(o.status));
+      orders = open;
+      onTakeaways?.(
+        open
+          .filter((o) => o.type === "TAKEAWAY")
+          .sort((a, b) => (a.orderNumber || 0) - (b.orderNumber || 0))
+      );
       emit();
     },
     (err) => onError?.(err)
@@ -629,18 +708,6 @@ export async function createCloudOrder(input: {
   };
 
   await setDoc(oDoc(db, "orders", id), stripUndefined(order));
-  if (input.tableId) {
-    await setDoc(
-      oDoc(db, "tables", input.tableId),
-      stripUndefined({
-        status: "OCCUPIED",
-        currentOrderId: id,
-        name: input.tableName || undefined,
-        updatedAt: Date.now(),
-      }),
-      { merge: true }
-    );
-  }
   return order;
 }
 
@@ -730,13 +797,6 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
         updatedAt: Date.now(),
       })
     );
-    if (order.tableId) {
-      await setDoc(
-        oDoc(db, "tables", order.tableId),
-        { status: "FREE", currentOrderId: null, updatedAt: Date.now() },
-        { merge: true }
-      );
-    }
     return { cleared: true as const, order: null };
   }
 
@@ -790,13 +850,6 @@ export async function settleCloudOrder(
     updatedAt: Date.now(),
   };
   await setDoc(ref, stripUndefined(updated));
-  if (order.tableId) {
-    await setDoc(
-      oDoc(db, "tables", order.tableId),
-      { status: "FREE", currentOrderId: null, updatedAt: Date.now() },
-      { merge: true }
-    );
-  }
   return updated;
 }
 

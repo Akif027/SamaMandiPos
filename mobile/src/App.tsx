@@ -133,6 +133,7 @@ export default function App() {
   const [packagingInput, setPackagingInput] = useState(DEFAULT_PACKAGING);
   const [message, setMessage] = useState("");
   const [floorSyncAt, setFloorSyncAt] = useState<number | null>(null);
+  const [takeaways, setTakeaways] = useState<CloudOrder[]>([]);
 
   useEffect(() => {
     if (!isFirebaseConfigured()) {
@@ -159,6 +160,7 @@ export default function App() {
             : prev
         );
       },
+      (orders) => setTakeaways(orders),
       (err) => setError(`Live sync: ${err.message}`)
     );
     if (!unsub) {
@@ -269,6 +271,17 @@ export default function App() {
     setOrder(null);
     setAreas([]);
     setScreen({ name: "login" });
+  }
+
+  function openTakeawayOrder(next: CloudOrder) {
+    setCart([]);
+    setMessage("");
+    setError("");
+    setOrder(next);
+    setCustomerName(next.customerName || "");
+    setCustomerPhone(next.customerPhone || "");
+    setPackagingInput(String(next.packagingFee ?? DEFAULT_PACKAGING));
+    setScreen({ name: "takeaway" });
   }
 
   function openTable(table: FloorArea["tables"][number]) {
@@ -753,6 +766,30 @@ export default function App() {
           {areas.length === 0 && (
             <p className="hint">Waiting for live tables from Firebase…</p>
           )}
+          <section className="area">
+            <h2>Open takeaways</h2>
+            {takeaways.length === 0 ? (
+              <p className="hint">No takeaway waiting for payment</p>
+            ) : (
+              <div className="table-grid">
+                {takeaways.map((order) => (
+                  <button
+                    key={order.id}
+                    type="button"
+                    className="table-tile busy"
+                    onClick={() => openTakeawayOrder(order)}
+                  >
+                    <span className="table-name">
+                      Token {order.tokenNumber || order.orderNumber}
+                    </span>
+                    <span className="table-meta">
+                      #{order.orderNumber} · {money(order.total)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
           {areas.map((area) => (
             <section key={area.id} className="area">
               <h2>{area.name}</h2>

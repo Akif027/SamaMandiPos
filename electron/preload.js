@@ -5,4 +5,5 @@ contextBridge.exposeInMainWorld("samaDesktop", {
   isDesktop: true,
   getPrinters: () => ipcRenderer.invoke("printers:list"),
   printHtml: (opts) => ipcRenderer.invoke("printers:printHtml", opts),
+  printTcp: (opts) => ipcRenderer.invoke("printers:printTcp", opts),
 });

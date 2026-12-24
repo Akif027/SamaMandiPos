@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   bootstrapOutletToFirebase,
   cloudOutletReady,
+  syncCloudFloor,
 } from "@/lib/cloud/pos";
 import { syncAllStaffToCloud } from "@/lib/cloud/staff";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
@@ -127,6 +128,9 @@ export function FirebaseSyncPanel() {
         ),
         settings: settings.settings || {},
       });
+
+      // Also hides tables and areas that were deleted on this PC
+      await syncCloudFloor(tables.areas || []);
 
       const staffCount = await syncAllStaffToCloud(staffPayload.staff || []);
 

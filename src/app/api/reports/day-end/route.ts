@@ -44,7 +44,7 @@ export async function POST(req: Request) {
   }
   if (summary.open > 0) {
     return NextResponse.json(
-      { error: `Close ${summary.open} open order(s) before day end` },
+      { error: `Settle or clear ${summary.open} open order(s) before closing the day. Open takeaways are listed on the Tables screen.` },
       { status: 400 }
     );
   }

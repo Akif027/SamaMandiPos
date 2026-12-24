@@ -30,6 +30,10 @@
       "static/chunks/899.b630575cb00841a2.js"
     ]
   },
+  "lib\\print.ts -> ./escpos": {
+    "id": 35434,
+    "files": []
+  },
   "lib\\salesPdf.ts -> jspdf": {
     "id": 18831,
     "files": [

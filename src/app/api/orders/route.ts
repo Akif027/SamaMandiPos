@@ -30,11 +30,13 @@ export async function GET(req: Request) {
       ...(type ? { type: type as never } : {}),
       ...(kitchen === "1"
         ? { status: { in: ["KOT_SENT", "READY"] } }
-        : {}),
+        : type === "TAKEAWAY"
+          ? { status: { in: ["OPEN", "KOT_SENT", "READY", "BILLED"] } }
+          : {}),
       cancelledAt: null,
     },
     orderBy: { createdAt: "desc" },
-    take: 100,
+    take: type === "TAKEAWAY" ? 50 : 100,
     include: {
       items: true,
       table: true,

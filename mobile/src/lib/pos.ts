@@ -274,6 +274,7 @@ function buildAreas(
 
 export function subscribeCloudFloor(
   onData: (areas: FloorArea[]) => void,
+  onTakeaways?: (orders: CloudOrder[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured()) return null;
@@ -321,6 +322,11 @@ export function subscribeCloudFloor(
         .filter((o) =>
           ["OPEN", "KOT_SENT", "READY", "BILLED"].includes(o.status)
         );
+      onTakeaways?.(
+        orders
+          .filter((o) => o.type === "TAKEAWAY")
+          .sort((a, b) => (a.orderNumber || 0) - (b.orderNumber || 0))
+      );
       emit();
     },
     (err) => onError?.(err)
@@ -417,18 +423,6 @@ export async function createCloudOrder(input: {
   };
 
   await setDoc(oDoc(db, "orders", id), stripUndefined(order));
-  if (input.tableId) {
-    await setDoc(
-      oDoc(db, "tables", input.tableId),
-      stripUndefined({
-        status: "OCCUPIED",
-        currentOrderId: id,
-        name: input.tableName || undefined,
-        updatedAt: Date.now(),
-      }),
-      { merge: true }
-    );
-  }
   return order;
 }
 
@@ -515,13 +509,6 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
         updatedAt: Date.now(),
       })
     );
-    if (order.tableId) {
-      await setDoc(
-        oDoc(db, "tables", order.tableId),
-        { status: "FREE", currentOrderId: null, updatedAt: Date.now() },
-        { merge: true }
-      );
-    }
     return { cleared: true as const, order: null };
   }
 
@@ -572,12 +559,5 @@ export async function settleCloudOrder(
     updatedAt: Date.now(),
   };
   await setDoc(ref, stripUndefined(updated));
-  if (order.tableId) {
-    await setDoc(
-      oDoc(db, "tables", order.tableId),
-      { status: "FREE", currentOrderId: null, updatedAt: Date.now() },
-      { merge: true }
-    );
-  }
   return updated;
 }

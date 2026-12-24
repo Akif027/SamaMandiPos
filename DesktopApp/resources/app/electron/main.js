@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, dialog } = require("electron");
+const { app, BrowserWindow, Menu, shell, dialog, screen } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
 const http = require("http");
@@ -147,11 +147,13 @@ function startNextServer() {
 }
 
 function createWindow() {
+  // Fit the screen this PC actually has, including small counter monitors
+  const work = screen.getPrimaryDisplay().workAreaSize;
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1100,
-    minHeight: 700,
+    width: Math.min(1440, work.width),
+    height: Math.min(900, work.height),
+    minWidth: Math.min(720, work.width),
+    minHeight: Math.min(520, work.height),
     show: false,
     backgroundColor: "#0f766e",
     title: "Sama Mandi POS",
@@ -166,6 +168,7 @@ function createWindow() {
   });
 
   mainWindow.once("ready-to-show", () => {
+    if (work.width < 1280 || work.height < 760) mainWindow.maximize();
     mainWindow.show();
   });
 
@@ -236,6 +239,47 @@ function setupPrinterIpc() {
   const { ipcMain } = require("electron");
 
   ipcMain.handle("printers:list", async () => listSystemPrinters());
+
+  ipcMain.handle("printers:printTcp", async (_event, opts = {}) => {
+    const host = String(opts.host || "").trim();
+    const port = Number(opts.port) || 9100;
+    if (!/^[a-zA-Z0-9.-]+$/.test(host) || port < 1 || port > 65535) {
+      return { ok: false, error: "Enter the printer IP address" };
+    }
+    let data;
+    try {
+      data = Buffer.from(String(opts.dataBase64 || ""), "base64");
+    } catch {
+      return { ok: false, error: "Nothing to print" };
+    }
+    if (!data.length) return { ok: false, error: "Nothing to print" };
+
+    const net = require("net");
+    return new Promise((resolve) => {
+      const socket = new net.Socket();
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        logLine(
+          `Wi-Fi print ${host}:${port} ok=${result.ok}${result.error ? ` error=${result.error}` : ""}`
+        );
+        resolve(result);
+      };
+      socket.setTimeout(8000);
+      socket.once("timeout", () => finish({ ok: false, error: `Printer ${host} did not answer` }));
+      socket.once("error", (err) =>
+        finish({ ok: false, error: err.message || "Wi-Fi print failed" })
+      );
+      socket.connect(port, host, () => {
+        socket.write(data, () => {
+          // Give the printer a moment to take the ticket before closing
+          setTimeout(() => finish({ ok: true }), 250);
+        });
+      });
+    });
+  });
 
   let printChain = Promise.resolve();
 

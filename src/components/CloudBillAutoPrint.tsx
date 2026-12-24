@@ -7,6 +7,7 @@ import {
   type CloudOrder,
 } from "@/lib/cloud/pos";
 import { counterBillHtml, printHtml } from "@/lib/print";
+import { buildBillTicket } from "@/lib/escpos";
 import {
   loadBillPrintedSeen,
   markBillPrinted,
@@ -92,7 +93,29 @@ export function CloudBillAutoPrint() {
           const result = await printHtml(
             html,
             printerRef.current || undefined,
-            true
+            true,
+            buildBillTicket({
+              outlet: outletRef.current,
+              orderNumber: order.orderNumber,
+              tokenNumber: order.tokenNumber,
+              tableName: order.tableName,
+              customerName: order.customerName,
+              customerPhone: order.customerPhone,
+              type: order.type,
+              items: (order.items || []).map((i) => ({
+                name: i.name,
+                variantName: i.variantName,
+                quantity: i.quantity,
+                unitPrice: i.unitPrice,
+                lineTotal: i.lineTotal ?? i.unitPrice * i.quantity,
+              })),
+              subtotal: order.subtotal,
+              discount: order.discount,
+              taxAmount: order.taxAmount,
+              packagingFee: order.packagingFee,
+              total: order.total,
+              payMethod: order.payMethod || undefined,
+            })
           );
           markBillPrinted(order.id);
 

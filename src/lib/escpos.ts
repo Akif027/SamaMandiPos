@@ -1,0 +1,189 @@
+/** ESC/POS tickets for Wi-Fi thermal printers. Same layout as the phone app. */
+import { otherSourceName } from "./sources";
+
+function bytes(...parts: Array<number | number[] | Uint8Array>): Uint8Array {
+  const chunks: number[] = [];
+  for (const part of parts) {
+    if (typeof part === "number") chunks.push(part & 0xff);
+    else chunks.push(...Array.from(part));
+  }
+  return new Uint8Array(chunks);
+}
+
+function text(line: string): Uint8Array {
+  const cleaned = line
+    .replace(/₹/g, "Rs.")
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[^\x09\x0A\x0D\x20-\x7E]/g, "?");
+  const out = new Uint8Array(cleaned.length);
+  for (let i = 0; i < cleaned.length; i++) out[i] = cleaned.charCodeAt(i);
+  return out;
+}
+
+const ESC = 0x1b;
+const GS = 0x1d;
+const LF = 0x0a;
+const INIT = bytes(ESC, 0x40);
+const ALIGN_LEFT = bytes(ESC, 0x61, 0x00);
+const ALIGN_CENTER = bytes(ESC, 0x61, 0x01);
+const BOLD_ON = bytes(ESC, 0x45, 0x01);
+const BOLD_OFF = bytes(ESC, 0x45, 0x00);
+const SIZE_NORMAL = bytes(GS, 0x21, 0x00);
+const SIZE_DOUBLE = bytes(GS, 0x21, 0x11);
+const CUT = bytes(GS, 0x56, 0x00);
+const FEED = bytes(LF, LF, LF);
+
+function line(s: string) {
+  return bytes(text(s), LF);
+}
+
+function rule() {
+  return line("--------------------------------");
+}
+
+function money(n: number) {
+  return `Rs.${Number(n || 0).toFixed(2)}`;
+}
+
+export type TicketOutlet = {
+  name: string;
+  address?: string;
+  contact?: string;
+};
+
+export function buildKitchenTicket(input: {
+  outlet?: TicketOutlet;
+  orderNumber: number;
+  tokenNumber?: number | null;
+  tableName?: string | null;
+  type: string;
+  items: Array<{
+    name: string;
+    variantName?: string | null;
+    quantity: number;
+    source?: string | null;
+  }>;
+  notes?: string | null;
+}): Uint8Array {
+  const outlet = input.outlet || { name: "Sama Mandi" };
+  const now = new Date();
+  const parts: Uint8Array[] = [
+    INIT,
+    ALIGN_CENTER,
+    SIZE_DOUBLE,
+    BOLD_ON,
+    line(outlet.name || "Sama Mandi"),
+    BOLD_OFF,
+    SIZE_NORMAL,
+  ];
+  if (outlet.address) parts.push(line(outlet.address));
+  if (outlet.contact) parts.push(line(`Tel: ${outlet.contact}`));
+  parts.push(rule(), ALIGN_LEFT, BOLD_ON, line("KITCHEN KOT"), BOLD_OFF);
+  parts.push(
+    line(
+      `Date: ${now.toLocaleDateString("en-GB")}  ${now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`
+    )
+  );
+  parts.push(
+    line(
+      input.type === "TAKEAWAY"
+        ? `Takeaway  KOT #${input.orderNumber}`
+        : `Table: ${input.tableName || "-"}  KOT #${input.orderNumber}`
+    )
+  );
+  if (input.tokenNumber) parts.push(line(`Token: ${input.tokenNumber}`));
+  parts.push(rule());
+  for (const item of input.items) {
+    parts.push(
+      BOLD_ON,
+      line(
+        `${item.quantity} x ${item.name}${item.variantName ? ` (${item.variantName})` : ""}`
+      ),
+      BOLD_OFF
+    );
+    const from = otherSourceName(item.source);
+    if (from) parts.push(line(`  [${from}]`));
+  }
+  if (input.notes) parts.push(rule(), line(`Note: ${input.notes}`));
+  parts.push(rule(), ALIGN_CENTER, line("***"), FEED, CUT);
+  return bytes(...parts);
+}
+
+export function buildBillTicket(input: {
+  outlet?: TicketOutlet;
+  orderNumber: number;
+  tokenNumber?: number | null;
+  tableName?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  type: string;
+  items: Array<{
+    name: string;
+    variantName?: string | null;
+    quantity: number;
+    unitPrice: number;
+    lineTotal: number;
+  }>;
+  subtotal: number;
+  discount: number;
+  taxAmount: number;
+  packagingFee: number;
+  total: number;
+  payMethod?: string;
+}): Uint8Array {
+  const outlet = input.outlet || { name: "Sama Mandi" };
+  const now = new Date();
+  const isTakeaway = input.type === "TAKEAWAY";
+  const parts: Uint8Array[] = [
+    INIT,
+    ALIGN_CENTER,
+    SIZE_DOUBLE,
+    BOLD_ON,
+    line(outlet.name || "Sama Mandi"),
+    BOLD_OFF,
+    SIZE_NORMAL,
+  ];
+  if (outlet.address) parts.push(line(outlet.address));
+  if (outlet.contact) parts.push(line(`Tel: ${outlet.contact}`));
+  parts.push(rule(), ALIGN_LEFT);
+  parts.push(
+    line(
+      `Date: ${now.toLocaleDateString("en-GB")}  ${now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`
+    )
+  );
+  parts.push(
+    line(
+      isTakeaway
+        ? `TAKEAWAY${input.tokenNumber ? `  Token ${input.tokenNumber}` : ""}`
+        : `Table: ${input.tableName || "-"}${input.tokenNumber ? `  Token ${input.tokenNumber}` : ""}`
+    )
+  );
+  parts.push(line(`Bill #${input.orderNumber}`));
+  parts.push(
+    line(`Customer: ${input.customerName?.trim() || (isTakeaway ? "-" : "Walk-in")}`)
+  );
+  if (isTakeaway && input.customerPhone) parts.push(line(`Phone: ${input.customerPhone}`));
+  parts.push(line(`Pay: ${(input.payMethod || "-").toLowerCase()}`), rule());
+  for (const item of input.items) {
+    parts.push(
+      line(
+        `${item.quantity} x ${item.name}${item.variantName ? ` (${item.variantName})` : ""}`
+      )
+    );
+    parts.push(line(`  ${money(item.lineTotal)}`));
+  }
+  parts.push(rule(), line(`Subtotal    ${money(input.subtotal)}`));
+  if (input.discount) parts.push(line(`Discount   -${money(input.discount)}`));
+  if (input.taxAmount) parts.push(line(`GST         ${money(input.taxAmount)}`));
+  if (input.packagingFee) parts.push(line(`Packaging   ${money(input.packagingFee)}`));
+  parts.push(BOLD_ON, line(`TOTAL       ${money(input.total)}`), BOLD_OFF);
+  parts.push(rule(), ALIGN_CENTER, line("Thank you"), FEED, CUT);
+  return bytes(...parts);
+}
+
+export function toBase64(data: Uint8Array) {
+  let binary = "";
+  for (let i = 0; i < data.length; i++) binary += String.fromCharCode(data[i]!);
+  return btoa(binary);
+}

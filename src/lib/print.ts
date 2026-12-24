@@ -16,7 +16,23 @@ type DesktopBridge = {
     deviceName?: string;
     silent?: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
+  printTcp?: (opts: {
+    host: string;
+    port: number;
+    dataBase64: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 };
+
+/** Saved as wifi:192.168.1.50:9100 when the printer is reached over Wi-Fi. */
+export function parseWifiPrinter(value?: string) {
+  const match = /^wifi:([^:\s]*):(\d{1,5})$/.exec(value || "");
+  if (!match) return null;
+  return { host: match[1], port: Number(match[2]) };
+}
+
+export function wifiPrinterValue(host: string, port: number) {
+  return `wifi:${host.trim()}:${port || 9100}`;
+}
 
 function desktop(): DesktopBridge | undefined {
   if (typeof window === "undefined") return undefined;
@@ -36,8 +52,24 @@ export async function listPrinters() {
 export async function printHtml(
   html: string,
   deviceName?: string,
-  silent = true
+  silent = true,
+  ticket?: Uint8Array
 ) {
+  const wifi = parseWifiPrinter(deviceName);
+  if (wifi) {
+    const bridge = desktop();
+    if (!bridge?.printTcp) {
+      return { ok: false, error: "Wi-Fi printing works in the desktop app" };
+    }
+    if (!ticket) return { ok: false, error: "Nothing to print" };
+    const { toBase64 } = await import("./escpos");
+    return bridge.printTcp({
+      host: wifi.host,
+      port: wifi.port,
+      dataBase64: toBase64(ticket),
+    });
+  }
+
   const bridge = desktop();
   if (bridge?.printHtml) {
     return bridge.printHtml({

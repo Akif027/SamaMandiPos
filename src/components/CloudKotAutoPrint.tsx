@@ -7,6 +7,7 @@ import {
   type CloudOrder,
 } from "@/lib/cloud/pos";
 import { kitchenTicketHtml, printHtml } from "@/lib/print";
+import { buildKitchenTicket } from "@/lib/escpos";
 import {
   loadKotPrintedSeen,
   markKotItemsPrinted,
@@ -104,7 +105,16 @@ export function CloudKotAutoPrint() {
           const result = await printHtml(
             html,
             printerRef.current || undefined,
-            true
+            true,
+            buildKitchenTicket({
+              outlet: outletRef.current,
+              orderNumber: order.orderNumber,
+              tokenNumber: order.tokenNumber,
+              tableName: order.tableName,
+              type: order.type,
+              items,
+              notes: order.notes,
+            })
           );
 
           markKotItemsPrinted(

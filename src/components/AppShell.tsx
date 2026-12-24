@@ -48,7 +48,7 @@ export function AppShell({
   }
 
   return (
-    <div className="flex min-h-full flex-col md:flex-row">
+    <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
       <CloudKotAutoPrint />
       <CloudBillAutoPrint />
       <PrintToastHost />
@@ -92,14 +92,22 @@ export function AppShell({
         </div>
       </aside>
 
-      <div className="flex min-h-full flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col">
         <header className="flex items-center justify-between border-b border-[var(--line)] bg-white px-4 py-3 md:hidden">
           <BrandLogo className="w-20" />
           <div className="text-sm text-[var(--muted)]">
             {user.name} · {user.role}
           </div>
         </header>
-        <main className="flex-1 p-3 pb-24 md:p-5 md:pb-5">{children}</main>
+        <main
+          className={
+            pathname.startsWith("/pos")
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden p-3 pb-24 md:p-4 md:pb-4"
+              : "min-h-0 flex-1 overflow-y-auto p-3 pb-24 md:p-5 md:pb-5"
+          }
+        >
+          {children}
+        </main>
         <nav
           className="fixed inset-x-0 bottom-0 z-40 grid border-t border-[var(--line)] bg-white md:hidden"
           style={{ gridTemplateColumns: `repeat(${Math.max(nav.length, 1)}, minmax(0, 1fr))` }}

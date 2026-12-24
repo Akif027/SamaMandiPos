@@ -15,9 +15,11 @@ import {
   removeCloudOrderItem,
   settleCloudOrder,
   subscribeCloudFloor,
+  type CloudOrder,
 } from "@/lib/cloud/pos";
 import { SourceTag } from "@/components/SourceTag";
 import { markBillPrinted, markKotItemsPrinted } from "@/lib/kotPrintSeen";
+import { buildBillTicket, buildKitchenTicket } from "@/lib/escpos";
 import {
   Plus,
   Minus,
@@ -111,6 +113,7 @@ export function PosTerminal() {
   const [mode, setMode] = useState<"DINE_IN" | "TAKEAWAY">("DINE_IN");
   const [categories, setCategories] = useState<Category[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
+  const [takeaways, setTakeaways] = useState<CloudOrder[]>([]);
   const [categoryId, setCategoryId] = useState<string>("favorites");
   const [search, setSearch] = useState("");
   const [selectedTable, setSelectedTable] = useState<Table | null>(null);
@@ -171,14 +174,21 @@ export function PosTerminal() {
   }, [loadSettings]);
 
   const loadLocal = useCallback(async () => {
-    const [menuRes, tableRes] = await Promise.all([
+    const [menuRes, tableRes, orderRes] = await Promise.all([
       fetch("/api/menu"),
       fetch("/api/tables"),
+      fetch("/api/orders?type=TAKEAWAY"),
     ]);
     const menu = await menuRes.json();
     const tables = await tableRes.json();
+    const orders = await orderRes.json();
     setCategories(menu.categories || []);
     setAreas(tables.areas || []);
+    setTakeaways(
+      (orders.orders || []).filter((o: CloudOrder) =>
+        ["OPEN", "KOT_SENT", "READY", "BILLED"].includes(o.status)
+      )
+    );
     await loadSettings();
   }, [loadSettings]);
 
@@ -232,6 +242,9 @@ export function PosTerminal() {
           }
           return current;
         });
+      },
+      (orders) => {
+        if (alive) setTakeaways(orders);
       },
       (err) => {
         if (!alive) return;
@@ -368,6 +381,17 @@ export function PosTerminal() {
     setScreen("order");
   }
 
+  function openTakeawayOrder(order: CloudOrder) {
+    setMode("TAKEAWAY");
+    setSelectedTable(null);
+    setCustomerName(order.customerName || "");
+    setCustomerPhone(order.customerPhone || "");
+    setSearch("");
+    setCategoryId(startCategory);
+    applyOrderToCart(order);
+    setScreen("order");
+  }
+
   function backToTables() {
     setScreen("tables");
     setSelectedTable(null);
@@ -499,7 +523,20 @@ export function PosTerminal() {
       items,
       notes: order.notes,
     });
-    const result = await printHtml(html, printers.kitchen || undefined, true);
+    const result = await printHtml(
+      html,
+      printers.kitchen || undefined,
+      true,
+      buildKitchenTicket({
+        outlet,
+        orderNumber: order.orderNumber,
+        tokenNumber: order.tokenNumber,
+        tableName: order.table?.name || selectedTable?.name,
+        type: order.type,
+        items,
+        notes: order.notes,
+      })
+    );
     if (order.id) {
       markKotItemsPrinted(
         order.id,
@@ -551,7 +588,33 @@ export function PosTerminal() {
       total: order.total,
       payMethod,
     });
-    const result = await printHtml(html, printers.counter || undefined, true);
+    const result = await printHtml(
+      html,
+      printers.counter || undefined,
+      true,
+      buildBillTicket({
+        outlet,
+        orderNumber: order.orderNumber,
+        tokenNumber: order.tokenNumber,
+        tableName: order.table?.name || selectedTable?.name,
+        customerName: order.customerName || customerName,
+        customerPhone: order.customerPhone || customerPhone,
+        type: order.type,
+        items: order.items.map((i) => ({
+          name: i.name,
+          variantName: i.variantName,
+          quantity: i.quantity,
+          unitPrice: i.unitPrice,
+          lineTotal: i.lineTotal ?? i.unitPrice * i.quantity,
+        })),
+        subtotal: order.subtotal,
+        discount: order.discount,
+        taxAmount: order.taxAmount,
+        packagingFee: order.packagingFee,
+        total: order.total,
+        payMethod,
+      })
+    );
     if (order.id) markBillPrinted(order.id);
     if (!result.ok) showToast(result.error || "Bill print failed");
   }
@@ -853,7 +916,7 @@ export function PosTerminal() {
   // ---------- TABLE VIEW (PetPooja style) ----------
   if (screen === "tables") {
     return (
-      <div className="mx-auto flex h-[calc(100dvh-5.5rem)] max-w-[1600px] flex-col gap-4 md:h-[calc(100dvh-2.5rem)]">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold">Table View</h1>
@@ -902,7 +965,7 @@ export function PosTerminal() {
               <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-[var(--muted)]">
                 {area.name}
               </h2>
-              <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-3">
                 {area.tables.map((table) => {
                   const running = table.orders?.[0];
                   return (
@@ -925,6 +988,36 @@ export function PosTerminal() {
               </div>
             </section>
           ))}
+
+          <section>
+            <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-[var(--muted)]">
+              Open takeaways
+            </h2>
+            {takeaways.length === 0 ? (
+              <p className="text-sm text-[var(--muted)]">No takeaway waiting for payment</p>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-3">
+                {takeaways.map((order) => (
+                  <button
+                    key={order.id}
+                    onClick={() => openTakeawayOrder(order)}
+                    className="touch-btn flex min-h-[88px] flex-col items-center justify-center border-2 border-[#93c5fd] bg-[#dbeafe] px-2 text-[#1e40af]"
+                  >
+                    <div className="text-base font-bold">
+                      Token {order.tokenNumber || order.orderNumber}
+                    </div>
+                    <div className="text-[11px] opacity-80">
+                      #{order.orderNumber}
+                      {order.customerName ? ` · ${order.customerName}` : ""}
+                    </div>
+                    <div className="mt-1 text-[10px] font-bold">
+                      {formatCurrency(order.total)}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
 
         {toast && (
@@ -938,7 +1031,7 @@ export function PosTerminal() {
 
   // ---------- ORDER PANEL (PetPooja style) ----------
   return (
-    <div className="mx-auto flex h-[calc(100dvh-5.5rem)] max-w-[1600px] flex-col gap-2 md:h-[calc(100dvh-2.5rem)]">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={backToTables}
@@ -959,9 +1052,9 @@ export function PosTerminal() {
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 gap-2">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 lg:flex-row">
         {/* LEFT: categories like PetPooja */}
-        <aside className="pos-scroll hidden w-40 shrink-0 overflow-y-auto rounded-2xl bg-[#3a3f47] text-white md:block lg:w-48">
+        <aside className="pos-scroll hidden w-36 shrink-0 overflow-y-auto rounded-2xl bg-[#3a3f47] text-white lg:block xl:w-48">
           <button
             onClick={() => setCategoryId("favorites")}
             className={`flex w-full items-center gap-2 px-3 py-4 text-left text-sm font-semibold ${
@@ -983,7 +1076,7 @@ export function PosTerminal() {
             <button
               key={c.id}
               onClick={() => setCategoryId(c.id)}
-              className={`w-full border-t border-white/10 px-3 py-3 text-left text-sm font-semibold ${
+              className={`w-full break-words border-t border-white/10 px-3 py-3 text-left text-sm font-semibold leading-snug ${
                 categoryId === c.id ? "bg-[var(--brand)]" : "hover:bg-white/10"
               }`}
             >
@@ -993,7 +1086,7 @@ export function PosTerminal() {
         </aside>
 
         {/* CENTER: search + items */}
-        <section className="flex min-w-0 flex-1 flex-col gap-2">
+        <section className="flex min-h-[40%] min-w-0 flex-1 flex-col gap-2 lg:min-h-0">
           <div className="relative">
             <Search
               size={18}
@@ -1008,7 +1101,7 @@ export function PosTerminal() {
             />
           </div>
 
-          <div className="flex gap-2 overflow-x-auto md:hidden">
+          <div className="flex gap-2 overflow-x-auto lg:hidden">
             <button
               onClick={() => setCategoryId("favorites")}
               className={`touch-btn shrink-0 px-3 text-sm ${
@@ -1034,7 +1127,7 @@ export function PosTerminal() {
             ))}
           </div>
 
-          <div className="pos-scroll grid min-h-0 flex-1 auto-rows-min grid-cols-1 content-start gap-2 overflow-y-auto sm:grid-cols-2 xl:grid-cols-3">
+          <div className="pos-scroll grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(15.5rem,1fr))] content-start gap-2 overflow-y-auto">
             {items.length === 0 ? (
               <div className="col-span-full flex h-40 items-center justify-center text-[var(--muted)]">
                 No items found
@@ -1046,12 +1139,12 @@ export function PosTerminal() {
                   className="card-surface flex h-fit items-center justify-between gap-3 px-3 py-2.5"
                 >
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold leading-tight">
+                    <div className="break-words text-sm font-semibold leading-snug">
                       {item.name}
                     </div>
                     <SourceTag source={item.source} />
                     {item.variants.length > 0 && (
-                      <div className="mt-0.5 truncate text-[11px] text-[var(--muted)]">
+                      <div className="mt-0.5 text-[11px] leading-snug text-[var(--muted)]">
                         {item.variants.map((v) => v.name).join(" · ")}
                       </div>
                     )}
@@ -1074,7 +1167,7 @@ export function PosTerminal() {
         </section>
 
         {/* RIGHT: cart */}
-        <aside className="card-surface flex w-full shrink-0 flex-col sm:w-[320px] lg:w-[360px]">
+        <aside className="card-surface flex max-h-[46%] w-full shrink-0 flex-col lg:max-h-none lg:w-[280px] xl:w-[340px]">
           <div className="border-b border-[var(--line)] p-3">
             <div className="flex gap-2">
               <div
