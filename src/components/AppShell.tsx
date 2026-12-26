@@ -19,6 +19,7 @@ import { navForRole } from "@/lib/roles";
 import { CloudKotAutoPrint } from "@/components/CloudKotAutoPrint";
 import { CloudBillAutoPrint } from "@/components/CloudBillAutoPrint";
 import { PrintToastHost } from "@/components/PrintToastHost";
+import { UpdateBanner } from "@/components/UpdateBanner";
 import { BrandLogo } from "@/components/BrandLogo";
 
 const icons = {
@@ -99,6 +100,7 @@ export function AppShell({
       </aside>
 
       <div className="flex min-h-0 flex-1 flex-col">
+        <UpdateBanner />
         <header className="flex items-center justify-between border-b border-[var(--line)] bg-white px-4 py-3 md:hidden">
           <BrandLogo className="w-20" />
           <div className="text-sm text-[var(--muted)]">

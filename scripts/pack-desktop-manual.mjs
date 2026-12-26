@@ -4,6 +4,8 @@ import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
 const root = process.cwd();
+const appPackage = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+const { UPDATE_OWNER, UPDATE_REPO } = require(path.join(root, "electron", "updateFeed.js"));
 // Pass another folder to pack while the app in DesktopApp is open
 const outDir = path.resolve(root, process.argv[2] || "DesktopApp");
 const electronPkg = path.dirname(require.resolve("electron/package.json"));
@@ -16,6 +18,26 @@ function resetDir(dir) {
 
 function copyDir(src, dest) {
   fs.cpSync(src, dest, { recursive: true });
+}
+
+function copyUpdaterModules(destNm) {
+  const copied = new Set();
+  const queue = [{ name: "electron-updater", from: root }];
+  fs.mkdirSync(destNm, { recursive: true });
+
+  while (queue.length) {
+    const next = queue.shift();
+    if (!next || copied.has(next.name)) continue;
+    copied.add(next.name);
+    const pkgJson = require.resolve(`${next.name}/package.json`, { paths: [next.from, root] });
+    const pkgDir = path.dirname(pkgJson);
+    const pkg = JSON.parse(fs.readFileSync(pkgJson, "utf8"));
+    copyDir(pkgDir, path.join(destNm, next.name));
+    for (const dep of Object.keys(pkg.dependencies || {})) {
+      queue.push({ name: dep, from: pkgDir });
+    }
+  }
+  console.log(`Copied updater packages: ${[...copied].join(", ")}`);
 }
 
 if (!fs.existsSync(path.join(electronPath, "electron.exe"))) {
@@ -90,12 +112,26 @@ fs.writeFileSync(
   JSON.stringify(
     {
       name: "sama-mandi-pos",
-      version: "0.1.0",
+      version: appPackage.version,
       main: "electron/main.js",
     },
     null,
     2
   )
+);
+
+// electron-updater is required by the desktop shell, and the manual pack
+// does not run electron-builder's dependency copy.
+copyUpdaterModules(path.join(appDir, "node_modules"));
+fs.writeFileSync(
+  path.join(resources, "app-update.yml"),
+  [
+    "provider: github",
+    `owner: ${UPDATE_OWNER}`,
+    `repo: ${UPDATE_REPO}`,
+    "updaterCacheDirName: sama-mandi-pos-updater",
+    "",
+  ].join("\n")
 );
 
 // Standalone server + deps

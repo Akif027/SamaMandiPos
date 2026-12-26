@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, shell, dialog, screen } = require("electron");
+const { setupAutoUpdate } = require("./updater");
 const path = require("path");
 const { spawn } = require("child_process");
 const http = require("http");
@@ -461,6 +462,10 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     setupPrinterIpc();
+    setupAutoUpdate({
+      getWindow: () => mainWindow,
+      logLine,
+    });
     return boot();
   });
 

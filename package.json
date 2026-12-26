@@ -1,6 +1,6 @@
 {
   "name": "sama-mandi-pos",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Sama Mandi restaurant POS desktop application",
   "author": "Sama Mandi",
@@ -20,6 +20,7 @@
     "desktop:build": "npm run desktop:pack && npm run desktop:installer",
     "desktop:dir": "npm run desktop:pack",
     "desktop:installer": "electron-builder --win nsis --x64 --prepackaged DesktopApp --publish never",
+    "desktop:publish-update": "node scripts/publish-update.mjs",
     "mobile:web": "npm --prefix mobile run build",
     "mobile:sync": "npm run mobile:web && npx cap sync android",
     "mobile:apk": "npm run mobile:sync && node scripts/build-android-apk.mjs",
@@ -71,6 +72,11 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Sama Mandi POS"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Akif027",
+      "repo": "SamaMandiPos"
     }
   },
   "dependencies": {
@@ -81,6 +87,7 @@
     "bcryptjs": "^3.0.3",
     "clsx": "^2.1.1",
     "date-fns": "^4.4.0",
+    "electron-updater": "^6.8.11",
     "firebase": "^13.5.1",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",

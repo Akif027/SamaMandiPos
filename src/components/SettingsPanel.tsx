@@ -11,6 +11,7 @@ import {
 import { buildKitchenTicket } from "@/lib/escpos";
 import { StaffAccessPanel } from "@/components/StaffAccessPanel";
 import { FirebaseSyncPanel } from "@/components/FirebaseSyncPanel";
+import { UpdatePanel } from "@/components/UpdatePanel";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import { loadBusyTableIds, syncCloudFloor } from "@/lib/cloud/pos";
 import { Pencil, Trash2 } from "lucide-react";
@@ -326,6 +327,8 @@ export function SettingsPanel() {
       )}
 
       <FirebaseSyncPanel />
+
+      <UpdatePanel />
 
       <StaffAccessPanel />
 
