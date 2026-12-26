@@ -18,7 +18,7 @@ export async function GET(req: Request) {
         orderBy: [{ isFavorite: "desc" }, { sortOrder: "asc" }, { name: "asc" }],
         include: {
           variants: {
-            where: all ? {} : { active: true },
+            where: { active: true },
             orderBy: { sortOrder: "asc" },
           },
         },
@@ -85,14 +85,14 @@ export async function POST(req: Request) {
             }
           : undefined,
       },
-      include: { variants: true, category: true },
+      include: { variants: { where: { active: true }, orderBy: { sortOrder: "asc" } }, category: true },
     });
 
     return NextResponse.json({ item });
   }
 
   if (action === "update") {
-    const { id, name, basePrice, description, available, isFavorite, categoryId, source } = body as {
+    const { id, name, basePrice, description, available, isFavorite, categoryId, source, printKitchen, variants } = body as {
       id: string;
       name?: string;
       basePrice?: number;
@@ -101,9 +101,13 @@ export async function POST(req: Request) {
       isFavorite?: boolean;
       categoryId?: string;
       source?: string;
+      printKitchen?: boolean;
+      variants?: Array<{ name: string; priceDelta: number }>;
     };
 
-    const item = await prisma.menuItem.update({
+    if (!id) return NextResponse.json({ error: "Item id required" }, { status: 400 });
+
+    await prisma.menuItem.update({
       where: { id },
       data: {
         ...(name != null ? { name: name.trim() } : {}),
@@ -113,8 +117,53 @@ export async function POST(req: Request) {
         ...(isFavorite != null ? { isFavorite } : {}),
         ...(categoryId != null ? { categoryId } : {}),
         ...(source != null ? { source } : {}),
+        ...(printKitchen != null ? { printKitchen: !!printKitchen } : {}),
       },
-      include: { variants: true, category: true },
+    });
+
+    // Keep the same size rows when the name stays, so open bills still point at them
+    if (variants) {
+      const existing = await prisma.menuItemVariant.findMany({ where: { menuItemId: id } });
+      const kept = new Set<string>();
+      for (const [index, variant] of variants.entries()) {
+        const sizeName = variant.name.trim();
+        if (!sizeName) continue;
+        const match = existing.find((row) => row.name === sizeName && !kept.has(row.id));
+        if (match) {
+          kept.add(match.id);
+          await prisma.menuItemVariant.update({
+            where: { id: match.id },
+            data: {
+              priceDelta: Number(variant.priceDelta) || 0,
+              sortOrder: index + 1,
+              active: true,
+            },
+          });
+        } else {
+          const created = await prisma.menuItemVariant.create({
+            data: {
+              menuItemId: id,
+              name: sizeName,
+              priceDelta: Number(variant.priceDelta) || 0,
+              sortOrder: index + 1,
+              active: true,
+            },
+          });
+          kept.add(created.id);
+        }
+      }
+      const removed = existing.filter((row) => row.active && !kept.has(row.id)).map((row) => row.id);
+      if (removed.length) {
+        await prisma.menuItemVariant.updateMany({
+          where: { id: { in: removed } },
+          data: { active: false },
+        });
+      }
+    }
+
+    const item = await prisma.menuItem.findUniqueOrThrow({
+      where: { id },
+      include: { variants: { where: { active: true }, orderBy: { sortOrder: "asc" } }, category: true },
     });
 
     return NextResponse.json({ item });

@@ -12,7 +12,228 @@ import {
 import { SourceTag } from "@/components/SourceTag";
 import { CloudUpload, Plus, Trash2, RefreshCw } from "lucide-react";
 
-type Variant = { id: string; name: string; priceDelta: number };
+type Variant = { id: string; name: string; priceDelta: number; active?: boolean };
+type SizeMode = "single" | "pieces" | "portions";
+
+const PIECES = ["1 Pc", "2 Pc", "3 Pc", "4 Pc"] as const;
+
+function blankPieces() {
+  return PIECES.map((name) => ({ name, on: true, price: "" }));
+}
+
+function SizeFields({
+  mode,
+  pieces,
+  half,
+  full,
+  family,
+  fullPrice,
+  familyPrice,
+  onChange,
+}: {
+  mode: SizeMode;
+  pieces: Array<{ name: string; on: boolean; price: string }>;
+  half: boolean;
+  full: boolean;
+  family: boolean;
+  fullPrice: string;
+  familyPrice: string;
+  onChange: (next: {
+    mode?: SizeMode;
+    pieces?: Array<{ name: string; on: boolean; price: string }>;
+    half?: boolean;
+    full?: boolean;
+    family?: boolean;
+    fullPrice?: string;
+    familyPrice?: string;
+  }) => void;
+}) {
+  return (
+    <div className="space-y-2 text-sm">
+      <div className="font-semibold">Sizes</div>
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["single", "One price"],
+            ["pieces", "1 Pc · 2 Pc · 3 Pc · 4 Pc"],
+            ["portions", "Half · Full · Family"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => onChange({ mode: id })}
+            className={`touch-btn px-3 text-sm ${
+              mode === id
+                ? "bg-[var(--brand)] text-white"
+                : "border border-[var(--line)] bg-white"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {mode === "pieces" && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {pieces.map((piece, index) => (
+            <label key={piece.name} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={piece.on}
+                onChange={(e) => {
+                  const next = pieces.map((row, i) =>
+                    i === index ? { ...row, on: e.target.checked } : row
+                  );
+                  onChange({ pieces: next });
+                }}
+              />
+              <span className="w-12 font-semibold">{piece.name}</span>
+              <input
+                type="number"
+                min={0}
+                value={piece.price}
+                disabled={!piece.on}
+                onChange={(e) => {
+                  const next = pieces.map((row, i) =>
+                    i === index ? { ...row, price: e.target.value } : row
+                  );
+                  onChange({ pieces: next });
+                }}
+                placeholder="Price ₹"
+                className="h-11 w-28 rounded-xl border border-[var(--line)] px-3 disabled:bg-[#f3f4f3]"
+              />
+            </label>
+          ))}
+        </div>
+      )}
+      {mode === "portions" && (
+        <div className="flex flex-wrap gap-4">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={half}
+              onChange={(e) => onChange({ half: e.target.checked })}
+            />
+            Half
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={full}
+              onChange={(e) => onChange({ full: e.target.checked })}
+            />
+            Full ₹
+            <input
+              type="number"
+              value={fullPrice}
+              onChange={(e) => onChange({ fullPrice: e.target.value })}
+              className="w-20 rounded border border-[var(--line)] px-1"
+            />
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={family}
+              onChange={(e) => onChange({ family: e.target.checked })}
+            />
+            Family ₹
+            <input
+              type="number"
+              value={familyPrice}
+              onChange={(e) => onChange({ familyPrice: e.target.value })}
+              className="w-20 rounded border border-[var(--line)] px-1"
+            />
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function sizesFromItem(item: MenuItem): {
+  mode: SizeMode;
+  pieces: Array<{ name: string; on: boolean; price: string }>;
+  half: boolean;
+  full: boolean;
+  family: boolean;
+  fullPrice: string;
+  familyPrice: string;
+  basePrice: string;
+} {
+  const names = item.variants.map((v) => v.name);
+  const pieces = names.some((name) => PIECES.includes(name as (typeof PIECES)[number]));
+  const portions = names.some((name) => name === "Half" || name === "Full" || name === "Family");
+  return {
+    mode: pieces ? "pieces" : portions ? "portions" : "single",
+    pieces: PIECES.map((name) => {
+      const variant = item.variants.find((v) => v.name === name);
+      return {
+        name,
+        on: Boolean(variant),
+        price: variant ? String(item.basePrice + variant.priceDelta) : "",
+      };
+    }),
+    half: names.includes("Half"),
+    full: names.includes("Full"),
+    family: names.includes("Family"),
+    fullPrice: String(
+      item.basePrice + (item.variants.find((v) => v.name === "Full")?.priceDelta || 0)
+    ),
+    familyPrice: String(
+      item.basePrice + (item.variants.find((v) => v.name === "Family")?.priceDelta || 0)
+    ),
+    basePrice: String(item.basePrice),
+  };
+}
+
+function buildSizes(input: {
+  mode: SizeMode;
+  basePrice: string;
+  pieces: Array<{ name: string; on: boolean; price: string }>;
+  half: boolean;
+  full: boolean;
+  family: boolean;
+  fullPrice: string;
+  familyPrice: string;
+}): { basePrice: number; variants: Array<{ name: string; priceDelta: number }> } | string {
+  if (input.mode === "pieces") {
+    const chosen = input.pieces.filter((piece) => piece.on);
+    if (!chosen.length) return "Choose at least one piece size";
+    const prices = chosen.map((piece) => Number(piece.price));
+    if (prices.some((price) => !Number.isFinite(price) || price <= 0)) {
+      return "Enter a price for each piece size";
+    }
+    const basePrice = prices[0];
+    return {
+      basePrice,
+      variants: chosen.map((piece, i) => ({
+        name: piece.name,
+        priceDelta: prices[i] - basePrice,
+      })),
+    };
+  }
+
+  if (input.mode === "portions") {
+    if (!input.half && !input.full && !input.family) return "Choose Half, Full or Family";
+    const half = Number(input.basePrice);
+    const full = Number(input.fullPrice);
+    const family = Number(input.familyPrice);
+    if (input.half && (!Number.isFinite(half) || half <= 0)) return "Enter the Half price";
+    if (input.full && (!Number.isFinite(full) || full <= 0)) return "Enter the Full price";
+    if (input.family && (!Number.isFinite(family) || family <= 0)) return "Enter the Family price";
+    const basePrice = input.half ? half : input.full ? full : family;
+    const variants: Array<{ name: string; priceDelta: number }> = [];
+    if (input.half) variants.push({ name: "Half", priceDelta: 0 });
+    if (input.full) variants.push({ name: "Full", priceDelta: full - basePrice });
+    if (input.family) variants.push({ name: "Family", priceDelta: family - basePrice });
+    return { basePrice, variants };
+  }
+
+  const basePrice = Number(input.basePrice);
+  if (!Number.isFinite(basePrice) || basePrice <= 0) return "Enter the price";
+
+  return { basePrice, variants: [] };
+}
 type MenuItem = {
   id: string;
   name: string;
@@ -21,6 +242,7 @@ type MenuItem = {
   isFavorite: boolean;
   description?: string | null;
   source: string;
+  printKitchen?: boolean;
   variants: Variant[];
 };
 type Category = {
@@ -61,21 +283,44 @@ export function MenuEditor() {
     description: "",
     isFavorite: false,
     source: OWN_SOURCE_ID as string,
-    variantHalf: false,
-    variantFull: false,
-    variantFamily: false,
-    fullDelta: "250",
-    familyDelta: "650",
+    mode: "single" as SizeMode,
+    pieces: blankPieces() as Array<{ name: string; on: boolean; price: string }>,
+    half: false,
+    full: false,
+    family: false,
+    fullPrice: "",
+    familyPrice: "",
   });
+  const [editingId, setEditingId] = useState("");
+  const [edit, setEdit] = useState(() => ({
+    mode: "single" as SizeMode,
+    pieces: blankPieces() as Array<{ name: string; on: boolean; price: string }>,
+    half: false,
+    full: false,
+    family: false,
+    fullPrice: "",
+    familyPrice: "",
+    basePrice: "",
+  }));
 
   const load = useCallback(async () => {
     const res = await fetch("/api/menu?all=1");
+    if (!res.ok) {
+      setMessage("Could not load the menu");
+      return;
+    }
     const data = await res.json();
     setCategories(data.categories || []);
-    setForm((f) => ({
-      ...f,
-      categoryId: f.categoryId || data.categories?.[0]?.id || "",
-    }));
+    setForm((f) => {
+      const categoryId = f.categoryId || data.categories?.[0]?.id || "";
+      const category = (data.categories || []).find((c: Category) => c.id === categoryId);
+      const mandiPieces = /^(Chicken|Mutton) Mandi$/i.test(category?.name || "");
+      return {
+        ...f,
+        categoryId,
+        mode: !f.categoryId && mandiPieces ? "pieces" : f.mode,
+      };
+    });
   }, []);
 
   useEffect(() => {
@@ -110,23 +355,18 @@ export function MenuEditor() {
   }
 
   async function createItem() {
-    if (!form.name.trim() || !form.categoryId || !form.basePrice) {
-      setMessage("Name, category and price are required");
+    if (!form.name.trim() || !form.categoryId) {
+      setMessage("Name and category are required");
+      return;
+    }
+    const sizes = buildSizes(form);
+    if (typeof sizes === "string") {
+      setMessage(sizes);
       return;
     }
     setBusy(true);
     setMessage("");
     try {
-      const variants: Array<{ name: string; priceDelta: number }> = [];
-      if (form.variantHalf) variants.push({ name: "Half", priceDelta: 0 });
-      if (form.variantFull)
-        variants.push({ name: "Full", priceDelta: Number(form.fullDelta) || 0 });
-      if (form.variantFamily)
-        variants.push({
-          name: "Family",
-          priceDelta: Number(form.familyDelta) || 0,
-        });
-
       const res = await fetch("/api/menu", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -134,11 +374,11 @@ export function MenuEditor() {
           action: "create",
           name: form.name,
           categoryId: form.categoryId,
-          basePrice: Number(form.basePrice),
+          basePrice: sizes.basePrice,
           description: form.description,
           isFavorite: form.isFavorite,
           source: form.source,
-          variants,
+          variants: sizes.variants,
         }),
       });
       const data = await res.json();
@@ -156,10 +396,45 @@ export function MenuEditor() {
         basePrice: "",
         description: "",
         isFavorite: false,
-        variantHalf: false,
-        variantFull: false,
-        variantFamily: false,
+        pieces: blankPieces() as Array<{ name: string; on: boolean; price: string }>,
+        half: false,
+        full: false,
+        family: false,
+        fullPrice: "",
+        familyPrice: "",
       }));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveSizes(item: MenuItem) {
+    const sizes = buildSizes(edit);
+    if (typeof sizes === "string") {
+      setMessage(sizes);
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/menu", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update",
+          id: item.id,
+          basePrice: sizes.basePrice,
+          variants: sizes.variants,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMessage(data.error || "Could not save sizes");
+        return;
+      }
+      const note = await syncToCloud(() => saveCloudMenuItem(data.item));
+      setMessage(`Saved sizes for "${item.name}"${note}`);
+      setEditingId("");
       await load();
     } finally {
       setBusy(false);
@@ -203,6 +478,29 @@ export function MenuEditor() {
     }
     const note = await syncToCloud(() => saveCloudMenuItem(data.item));
     setMessage(`"${item.name}" is now ${getSource(source).name}${note}`);
+    await load();
+  }
+
+  async function togglePrint(item: MenuItem) {
+    const printKitchen = item.printKitchen === false;
+    const res = await fetch("/api/menu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "update",
+        id: item.id,
+        printKitchen,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setMessage(data.error || "Could not update print");
+      return;
+    }
+    const note = await syncToCloud(() => saveCloudMenuItem(data.item));
+    setMessage(
+      `"${item.name}" ${printKitchen ? "will print on the kitchen ticket" : "will stay off the kitchen ticket"}${note}`
+    );
     await load();
   }
 
@@ -279,7 +577,16 @@ export function MenuEditor() {
           />
           <select
             value={form.categoryId}
-            onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
+            onChange={(e) => {
+              const categoryId = e.target.value;
+              const category = categories.find((c) => c.id === categoryId);
+              const mandiPieces = /^(Chicken|Mutton) Mandi$/i.test(category?.name || "");
+              setForm({
+                ...form,
+                categoryId,
+                mode: mandiPieces ? "pieces" : form.mode,
+              });
+            }}
             className="h-12 rounded-xl border border-[var(--line)] px-3"
           >
             {categories.map((c) => (
@@ -300,14 +607,16 @@ export function MenuEditor() {
               </option>
             ))}
           </select>
-          <input
-            type="number"
-            min={0}
-            value={form.basePrice}
-            onChange={(e) => setForm({ ...form, basePrice: e.target.value })}
-            placeholder="Base price (₹)"
-            className="h-12 rounded-xl border border-[var(--line)] px-3"
-          />
+          {form.mode !== "pieces" && (
+            <input
+              type="number"
+              min={0}
+              value={form.basePrice}
+              onChange={(e) => setForm({ ...form, basePrice: e.target.value })}
+              placeholder={form.mode === "portions" ? "Half price (₹)" : "Price (₹)"}
+              className="h-12 rounded-xl border border-[var(--line)] px-3"
+            />
+          )}
           <input
             value={form.description}
             onChange={(e) => setForm({ ...form, description: e.target.value })}
@@ -316,64 +625,27 @@ export function MenuEditor() {
           />
         </div>
 
-        <div className="flex flex-wrap gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={form.isFavorite}
-              onChange={(e) =>
-                setForm({ ...form, isFavorite: e.target.checked })
-              }
-            />
-            Favorite
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={form.variantHalf}
-              onChange={(e) =>
-                setForm({ ...form, variantHalf: e.target.checked })
-              }
-            />
-            Half
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={form.variantFull}
-              onChange={(e) =>
-                setForm({ ...form, variantFull: e.target.checked })
-              }
-            />
-            Full (+₹
-            <input
-              type="number"
-              value={form.fullDelta}
-              onChange={(e) => setForm({ ...form, fullDelta: e.target.value })}
-              className="mx-1 w-16 rounded border border-[var(--line)] px-1"
-            />
-            )
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={form.variantFamily}
-              onChange={(e) =>
-                setForm({ ...form, variantFamily: e.target.checked })
-              }
-            />
-            Family (+₹
-            <input
-              type="number"
-              value={form.familyDelta}
-              onChange={(e) =>
-                setForm({ ...form, familyDelta: e.target.value })
-              }
-              className="mx-1 w-16 rounded border border-[var(--line)] px-1"
-            />
-            )
-          </label>
-        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={form.isFavorite}
+            onChange={(e) =>
+              setForm({ ...form, isFavorite: e.target.checked })
+            }
+          />
+          Favorite
+        </label>
+
+        <SizeFields
+          mode={form.mode}
+          pieces={form.pieces}
+          half={form.half}
+          full={form.full}
+          family={form.family}
+          fullPrice={form.fullPrice}
+          familyPrice={form.familyPrice}
+          onChange={(next) => setForm({ ...form, ...next })}
+        />
 
         <button
           disabled={busy}
@@ -406,6 +678,11 @@ export function MenuEditor() {
                           (hidden)
                         </span>
                       )}
+                      {item.printKitchen === false && (
+                        <span className="text-xs text-[var(--muted)]">
+                          (no print)
+                        </span>
+                      )}
                       {item.isFavorite && (
                         <span className="ml-1 text-xs text-[var(--brand)]">
                           ★
@@ -413,11 +690,51 @@ export function MenuEditor() {
                       )}
                     </div>
                     <div className="text-sm text-[var(--muted)]">
-                      {formatCurrency(item.basePrice)}
                       {item.variants.length > 0
-                        ? ` · ${item.variants.map((v) => v.name).join(", ")}`
-                        : ""}
+                        ? item.variants
+                            .map((v) => `${v.name} ${formatCurrency(item.basePrice + v.priceDelta)}`)
+                            .join(" · ")
+                        : formatCurrency(item.basePrice)}
                     </div>
+                    {editingId === item.id && (
+                      <div className="mt-3 space-y-2">
+                        {edit.mode !== "pieces" && (
+                          <input
+                            type="number"
+                            min={0}
+                            value={edit.basePrice}
+                            onChange={(e) => setEdit({ ...edit, basePrice: e.target.value })}
+                            placeholder={edit.mode === "portions" ? "Half price (₹)" : "Price (₹)"}
+                            className="h-11 w-40 rounded-xl border border-[var(--line)] px-3"
+                          />
+                        )}
+                        <SizeFields
+                          mode={edit.mode}
+                          pieces={edit.pieces}
+                          half={edit.half}
+                          full={edit.full}
+                          family={edit.family}
+                          fullPrice={edit.fullPrice}
+                          familyPrice={edit.familyPrice}
+                          onChange={(next) => setEdit({ ...edit, ...next })}
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            disabled={busy}
+                            onClick={() => void saveSizes(item)}
+                            className="touch-btn bg-[var(--brand)] px-4 text-sm text-white"
+                          >
+                            Save sizes
+                          </button>
+                          <button
+                            onClick={() => setEditingId("")}
+                            className="touch-btn border border-[var(--line)] bg-white px-4 text-sm"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <select
@@ -432,6 +749,25 @@ export function MenuEditor() {
                         </option>
                       ))}
                     </select>
+                    <button
+                      onClick={() => {
+                        setEditingId(item.id);
+                        setEdit(sizesFromItem(item));
+                      }}
+                      className="touch-btn border border-[var(--line)] bg-white px-3 text-sm"
+                    >
+                      Sizes
+                    </button>
+                    <button
+                      onClick={() => void togglePrint(item)}
+                      className={
+                        item.printKitchen === false
+                          ? "touch-btn border border-[var(--line)] bg-[#f4f4f5] px-3 text-sm text-[var(--muted)]"
+                          : "touch-btn border border-[var(--line)] bg-white px-3 text-sm"
+                      }
+                    >
+                      {item.printKitchen === false ? "Print off" : "Print on"}
+                    </button>
                     <button
                       onClick={() => void toggleAvailable(item)}
                       className="touch-btn border border-[var(--line)] bg-white px-3 text-sm"

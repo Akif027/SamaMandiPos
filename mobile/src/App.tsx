@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addItemsToCloudOrder,
   cloudOutletReady,
   createCloudOrder,
+  getCloudOrder,
   loadCloudMenu,
+  markCloudKotPrinted,
   removeCloudOrderItem,
+  setCloudBillPrinted,
   settleCloudOrder,
   subscribeCloudFloor,
   type CloudCategory,
@@ -13,7 +16,7 @@ import {
   type FloorArea,
 } from "./lib/pos";
 import { isFirebaseConfigured } from "./lib/firebase";
-import { loginWithPhonePin } from "./lib/staff";
+import { cloudStaffStillActive, loginWithPhonePin } from "./lib/staff";
 import {
   clearSession,
   loadSession,
@@ -38,6 +41,7 @@ type CartLine = {
   variantName?: string;
   unitPrice: number;
   quantity: number;
+  printKitchen?: boolean;
 };
 
 const DEFAULT_PACKAGING = "10";
@@ -126,6 +130,7 @@ export default function App() {
   const [areas, setAreas] = useState<FloorArea[]>([]);
   const [menu, setMenu] = useState<CloudCategory[]>([]);
   const [categoryId, setCategoryId] = useState<string>("");
+  const [search, setSearch] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [order, setOrder] = useState<CloudOrder | null>(null);
   const [customerName, setCustomerName] = useState("");
@@ -134,6 +139,23 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [floorSyncAt, setFloorSyncAt] = useState<number | null>(null);
   const [takeaways, setTakeaways] = useState<CloudOrder[]>([]);
+  const [lastAdded, setLastAdded] = useState("");
+  const cartLinesRef = useRef<HTMLDivElement>(null);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    if (!session) return;
+    void cloudStaffStillActive(session.id)
+      .then((active) => {
+        if (!active) {
+          clearSession();
+          setSession(null);
+          setScreen({ name: "login" });
+          setError("This login is no longer active");
+        }
+      })
+      .catch(() => undefined);
+  }, [session]);
 
   useEffect(() => {
     if (!isFirebaseConfigured()) {
@@ -146,6 +168,25 @@ export default function App() {
   }, []);
 
   // Keep ONE floor listener for the whole session — do not tear down on screen changes
+  useEffect(() => {
+    const onBack = () => {
+      const handled =
+        screen.name === "order" ||
+        screen.name === "takeaway" ||
+        screen.name === "printers";
+      (window as Window & { __samaBackHandled?: boolean }).__samaBackHandled = handled;
+      if (!handled) return;
+      if (cart.length && !window.confirm("Leave this order? Unsent items will be cleared.")) {
+        return;
+      }
+      setCart([]);
+      setLastAdded("");
+      setScreen({ name: "floor" });
+    };
+    window.addEventListener("sama-back", onBack);
+    return () => window.removeEventListener("sama-back", onBack);
+  }, [screen.name, cart.length]);
+
   useEffect(() => {
     if (!session) return;
     const unsub = subscribeCloudFloor(
@@ -173,19 +214,64 @@ export default function App() {
     if (!session || (screen.name !== "order" && screen.name !== "takeaway")) {
       return;
     }
-    void loadCloudMenu()
-      .then((cats) => {
-        setMenu(cats);
-        setCategoryId((prev) => prev || cats[0]?.id || "");
-      })
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Menu load failed")
-      );
+    let alive = true;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const loadMenu = () =>
+      loadCloudMenu()
+        .then((cats) => {
+          if (!alive) return;
+          if (!cats.length) {
+            retry = setTimeout(loadMenu, 3000);
+            return;
+          }
+          setMenu(cats);
+          setCategoryId((prev) => prev || cats[0]?.id || "");
+        })
+        .catch((err) => {
+          if (!alive) return;
+          setError(err instanceof Error ? err.message : "Menu load failed");
+          retry = setTimeout(loadMenu, 3000);
+        });
+    void loadMenu();
+    const onOnline = () => void loadMenu();
+    window.addEventListener("online", onOnline);
+    const menuTimer = setInterval(() => void loadMenu(), 20000);
+    return () => {
+      alive = false;
+      if (retry) clearTimeout(retry);
+      window.removeEventListener("online", onOnline);
+      clearInterval(menuTimer);
+    };
   }, [session, screen.name]);
 
   const openTableId = screen.name === "order" ? screen.tableId : null;
   const openTableName = screen.name === "order" ? screen.tableName : "";
   const openOrderId = screen.name === "order" ? screen.orderId : undefined;
+
+  // Keep an open takeaway in sync when another device changes or settles it
+  useEffect(() => {
+    if (screen.name !== "takeaway" || !order?.id) return;
+    const live = takeaways.find((row) => row.id === order.id);
+    if (live) {
+      setOrder(live);
+      return;
+    }
+    let alive = true;
+    void getCloudOrder(order.id).then((fresh) => {
+      if (!alive || !fresh) return;
+      if (["SETTLED", "CANCELLED", "DELETED"].includes(fresh.status)) {
+        setOrder(null);
+        setCart([]);
+        setScreen({ name: "floor" });
+        setMessage("This takeaway was closed on another device");
+        return;
+      }
+      setOrder(fresh);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [takeaways, screen.name, order?.id]);
 
   // When Firebase floor updates, refresh the open order panel from live data
   useEffect(() => {
@@ -193,7 +279,9 @@ export default function App() {
     const table = areas
       .flatMap((a) => a.tables)
       .find((t) => t.id === openTableId);
-    const running = table?.orders?.[0];
+    // Floor has not arrived yet — keep the screen the waiter already opened
+    if (!table) return;
+    const running = table.orders?.[0];
     if (!running) return;
 
     setOrder({
@@ -226,16 +314,24 @@ export default function App() {
   }, [areas, openTableId, openTableName, openOrderId]);
 
   const items = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    // A search looks through every category, so the item can be found by name
+    if (q) {
+      return menu
+        .flatMap((cat) => cat.items)
+        .filter((item) => item.name.toLowerCase().includes(q));
+    }
     const cat = menu.find((c) => c.id === categoryId) || menu[0];
     return cat?.items || [];
-  }, [menu, categoryId]);
+  }, [menu, categoryId, search]);
 
   const cartTotal = cart.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
   const packaging =
     screen.name === "takeaway" ? Math.max(0, Number(packagingInput) || 0) : 0;
-  const billTotal = order
-    ? Math.max(0, order.subtotal - (order.discount || 0)) + packaging
-    : 0;
+  const billTotal =
+    Math.max(0, (order?.subtotal || 0) - (order?.discount || 0)) +
+    cartTotal +
+    packaging;
 
   async function onLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -275,6 +371,8 @@ export default function App() {
 
   function openTakeawayOrder(next: CloudOrder) {
     setCart([]);
+    setLastAdded("");
+    setSearch("");
     setMessage("");
     setError("");
     setOrder(next);
@@ -286,6 +384,8 @@ export default function App() {
 
   function openTable(table: FloorArea["tables"][number]) {
     setCart([]);
+    setLastAdded("");
+    setSearch("");
     setMessage("");
     setError("");
     const running = table.orders[0];
@@ -319,11 +419,17 @@ export default function App() {
   }
 
   function addItem(item: CloudMenuItem, variantId?: string) {
-    // Tapping the item itself means its first size, so the KOT always shows a size
+    // A sized item must be added from its size button, so the KOT is not the first size by mistake
+    if (!variantId && item.variants.length > 1) {
+      setMessage(`Choose a size for ${item.name}`);
+      return;
+    }
     const variant =
       item.variants.find((v) => v.id === variantId) || item.variants[0];
     const unitPrice = item.basePrice + (variant?.priceDelta || 0);
     const key = `${item.id}:${variant?.id || ""}`;
+    const label = variant?.name ? `${item.name} (${variant.name})` : item.name;
+    setLastAdded(label);
     setCart((prev) => {
       const existing = prev.find((l) => l.key === key);
       if (existing) {
@@ -332,23 +438,40 @@ export default function App() {
         );
       }
       return [
-        ...prev,
         {
           key,
           menuItemId: item.id,
           variantId: variant?.id,
           name: item.name,
           source: item.source,
+          printKitchen: item.printKitchen,
           variantName: variant?.name,
           unitPrice,
           quantity: 1,
         },
+        ...prev,
       ];
+    });
+    requestAnimationFrame(() => {
+      cartLinesRef.current?.scrollTo({ top: 0 });
     });
   }
 
+  function changeQty(key: string, delta: number) {
+    setCart((prev) =>
+      prev
+        .map((line) =>
+          line.key === key
+            ? { ...line, quantity: line.quantity + delta }
+            : line
+        )
+        .filter((line) => line.quantity > 0)
+    );
+  }
+
   async function sendKot() {
-    if (!session || !cart.length) return;
+    if (!session || !cart.length || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMessage("");
     setError("");
@@ -361,9 +484,11 @@ export default function App() {
         variantName: l.variantName || null,
         unitPrice: l.unitPrice,
         quantity: l.quantity,
+        printKitchen: l.printKitchen,
       }));
 
       let nextOrder: CloudOrder | null = null;
+      let kotItemIds: string[] = [];
 
       // Add to the open bill if there is one, so a second KOT never starts a new order
       const openId =
@@ -384,10 +509,12 @@ export default function App() {
             variantName: p.variantName || undefined,
             unitPrice: p.unitPrice,
             quantity: p.quantity,
+            printKitchen: p.printKitchen,
           })),
           screen.name === "takeaway" ? packaging : undefined
         );
         nextOrder = result.order;
+        kotItemIds = result.added.map((item) => item.id);
       } else if (screen.name === "order") {
         nextOrder = await createCloudOrder({
           type: "DINE_IN",
@@ -402,6 +529,7 @@ export default function App() {
             variantName: p.variantName || undefined,
             unitPrice: p.unitPrice,
             quantity: p.quantity,
+            printKitchen: p.printKitchen,
           })),
         });
       } else if (screen.name === "takeaway") {
@@ -419,6 +547,7 @@ export default function App() {
             variantName: p.variantName || undefined,
             unitPrice: p.unitPrice,
             quantity: p.quantity,
+            printKitchen: p.printKitchen,
           })),
         });
       }
@@ -426,10 +555,14 @@ export default function App() {
       if (!nextOrder) {
         throw new Error("KOT did not return an order");
       }
+      if (!kotItemIds.length) {
+        kotItemIds = nextOrder.items.map((item) => item.id);
+      }
 
       // Optimistic local UI — don't wait for listener
       setOrder(nextOrder);
       setCart([]);
+      setLastAdded("");
       if (screen.name === "order") {
         setAreas((prev) =>
           applyOrderToFloor(
@@ -448,26 +581,38 @@ export default function App() {
       }
 
       let printNote = "";
+      const kitchenLines = payload.filter((p) => p.printKitchen !== false);
+      const quietIds = nextOrder.items
+        .filter((item) => kotItemIds.includes(item.id) && item.printKitchen === false)
+        .map((item) => item.id);
+      if (quietIds.length) {
+        await markCloudKotPrinted(nextOrder.id, quietIds).catch(() => undefined);
+      }
       try {
-        const printed = await printKitchenFromPhone({
-          orderNumber: nextOrder.orderNumber,
-          tokenNumber: nextOrder.tokenNumber,
-          tableName: nextOrder.tableName,
-          type: nextOrder.type,
-          // Print only the lines just sent (not the whole bill)
-          items: payload.map((p) => ({
-            name: p.name,
-            variantName: p.variantName,
-            source: p.source,
-            quantity: p.quantity,
-          })),
-          notes: nextOrder.notes,
-        });
+        const printed = kitchenLines.length
+          ? await printKitchenFromPhone({
+              orderNumber: nextOrder.orderNumber,
+              tokenNumber: nextOrder.tokenNumber,
+              tableName: nextOrder.tableName,
+              type: nextOrder.type,
+              // Print only the lines just sent (not the whole bill)
+              items: kitchenLines.map((p) => ({
+                name: p.name,
+                variantName: p.variantName,
+                source: p.source,
+                quantity: p.quantity,
+              })),
+              notes: nextOrder.notes,
+            })
+          : { printed: false as const, reason: "" };
         printNote = printed.printed
           ? " · kitchen printed"
           : printed.reason
             ? ` · ${printed.reason}`
             : "";
+        if (printed.printed) {
+          await markCloudKotPrinted(nextOrder.id, kotItemIds);
+        }
       } catch (printErr) {
         printNote = ` · print failed: ${
           printErr instanceof Error ? printErr.message : "printer error"
@@ -484,12 +629,15 @@ export default function App() {
       setError(msg);
       setMessage("");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function removeItem(itemId: string) {
-    if (!order) return;
+    if (!order || busyRef.current) return;
+    if (!window.confirm("Remove this item from the bill?")) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -517,11 +665,12 @@ export default function App() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Remove failed");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
-  async function ensureOrderSent(): Promise<CloudOrder | null> {
+  async function ensureOrderSent(sendKot = true): Promise<CloudOrder | null> {
     if (!session) return null;
     if (!cart.length) return order;
 
@@ -533,13 +682,14 @@ export default function App() {
       variantName: l.variantName,
       unitPrice: l.unitPrice,
       quantity: l.quantity,
+      printKitchen: l.printKitchen,
     }));
 
     let nextOrder: CloudOrder | null = null;
 
     if (screen.name === "order" && (screen.orderId || order?.id)) {
       const id = screen.orderId || order!.id;
-      const result = await addItemsToCloudOrder(id, payload);
+      const result = await addItemsToCloudOrder(id, payload, undefined, sendKot);
       nextOrder = result.order;
     } else if (screen.name === "order") {
       nextOrder = await createCloudOrder({
@@ -548,6 +698,7 @@ export default function App() {
         tableName: screen.tableName,
         cashierName: session.name,
         items: payload,
+        sendKot,
       });
       setAreas((prev) =>
         applyOrderToFloor(prev, nextOrder!, screen.tableId, screen.tableName)
@@ -560,7 +711,12 @@ export default function App() {
       });
     } else if (screen.name === "takeaway") {
       if (order?.id) {
-        const result = await addItemsToCloudOrder(order.id, payload, packaging);
+        const result = await addItemsToCloudOrder(
+          order.id,
+          payload,
+          packaging,
+          sendKot
+        );
         nextOrder = result.order;
       } else {
         nextOrder = await createCloudOrder({
@@ -570,6 +726,7 @@ export default function App() {
           packagingFee: packaging,
           cashierName: session.name,
           items: payload,
+          sendKot,
         });
       }
     }
@@ -583,20 +740,61 @@ export default function App() {
 
   /** Print bill on counter PC + mark settled (dine-in & takeaway). */
   async function printAndSettle(method: string) {
-    if (!session) return;
+    if (!session || busyRef.current) return;
     if (!order && !cart.length) {
       setError("Add items first");
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setMessage("");
     setError("");
     try {
-      const live = await ensureOrderSent();
+      const pendingKot = cart.map((line) => ({
+        name: line.name,
+        variantName: line.variantName,
+        source: line.source,
+        quantity: line.quantity,
+        printKitchen: line.printKitchen,
+      }));
+      // Takeaway pay still sends a kitchen ticket. Dine-in pay prints the bill only.
+      const sendKot = screen.name === "takeaway";
+      const live = await ensureOrderSent(sendKot);
       if (!live?.id) throw new Error("No order to settle");
 
+      let kotNote = "";
+      const kitchenPending = pendingKot.filter((line) => line.printKitchen !== false);
+      if (sendKot && kitchenPending.length) {
+        try {
+          const printed = await printKitchenFromPhone({
+            orderNumber: live.orderNumber,
+            tokenNumber: live.tokenNumber,
+            tableName: live.tableName,
+            type: live.type,
+            items: kitchenPending,
+            notes: live.notes,
+          });
+          kotNote = printed.printed
+            ? " · kitchen printed"
+            : printed.reason
+              ? ` · ${printed.reason}`
+              : "";
+        } catch (printErr) {
+          kotNote = ` · kitchen print failed: ${
+            printErr instanceof Error ? printErr.message : "printer error"
+          }`;
+        }
+      }
+
       const tableId = live.tableId;
-      const settled = await settleCloudOrder(live.id, method, packaging);
+      const phonePrintsBill = loadPrinterSettings().counter.type !== "none";
+      const settled = await settleCloudOrder(
+        live.id,
+        method,
+        packaging,
+        phonePrintsBill,
+        { name: customerName, phone: customerPhone }
+      );
 
       let printNote = "";
       try {
@@ -626,7 +824,13 @@ export default function App() {
           : printed.reason
             ? ` · ${printed.reason}`
             : "";
+        if (!printed.printed && phonePrintsBill) {
+          await setCloudBillPrinted(settled.id, false);
+        }
       } catch (printErr) {
+        if (phonePrintsBill) {
+          await setCloudBillPrinted(settled.id, false).catch(() => undefined);
+        }
         printNote = ` · bill print failed: ${
           printErr instanceof Error ? printErr.message : "printer error"
         }`;
@@ -637,11 +841,12 @@ export default function App() {
       if (tableId) {
         setAreas((prev) => clearTableOnFloor(prev, tableId));
       }
-      setMessage(`Settled (${method})${printNote}`);
+      setMessage(`Settled (${method})${kotNote}${printNote}`);
       setScreen({ name: "floor" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Print & settle failed");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -735,6 +940,7 @@ export default function App() {
               className="ghost"
               onClick={() => {
                 setCart([]);
+                setSearch("");
                 setCustomerName("");
                 setCustomerPhone("");
                 setPackagingInput(DEFAULT_PACKAGING);
@@ -834,6 +1040,7 @@ export default function App() {
           className="ghost"
           onClick={() => {
             setCart([]);
+            setSearch("");
             setMessage("");
             setError("");
             setScreen({ name: "floor" });
@@ -866,6 +1073,13 @@ export default function App() {
 
       <div className="order-layout">
         <div className="menu-pane">
+          <input
+            className="item-search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search item"
+            autoComplete="off"
+          />
           <div className="cats">
             {menu.map((cat) => (
               <button
@@ -878,6 +1092,11 @@ export default function App() {
               </button>
             ))}
           </div>
+          {items.length === 0 && (
+            <p className="hint">
+              {search.trim() ? "No items match" : "No items in this category"}
+            </p>
+          )}
           <div className="item-grid">
             {items.map((item) => (
               <div key={item.id} className="item-card">
@@ -905,7 +1124,15 @@ export default function App() {
         </div>
 
         <aside className="cart-pane">
-          <h3>Cart</h3>
+          <div className="cart-head">
+            <h3>Added items</h3>
+            {lastAdded ? (
+              <p className="last-added">Just added · {lastAdded}</p>
+            ) : (
+              <p className="hint">Tap a menu item to add it here</p>
+            )}
+          </div>
+          <div className="cart-lines" ref={cartLinesRef}>
           {cart.length === 0 && !order && (
             <p className="hint">Tap menu to add items</p>
           )}
@@ -922,15 +1149,31 @@ export default function App() {
                     {line.quantity} × {money(line.unitPrice)} · new
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() =>
-                    setCart((prev) => prev.filter((l) => l.key !== line.key))
-                  }
-                >
-                  ✕
-                </button>
+                <div className="qty-row">
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => changeQty(line.key, -1)}
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => changeQty(line.key, 1)}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() =>
+                      setCart((prev) => prev.filter((l) => l.key !== line.key))
+                    }
+                  >
+                    ✕
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -981,17 +1224,15 @@ export default function App() {
                   </li>
                 ))}
               </ul>
-              <div className="totals">
-                <span>Bill total</span>
-                <strong>{money(billTotal)}</strong>
-              </div>
             </>
           )}
+          </div>
 
-          {cart.length > 0 && (
+          <div className="cart-foot">
+          {(order || cart.length > 0) && (
             <div className="totals">
-              <span>New items</span>
-              <strong>{money(cartTotal)}</strong>
+              <span>Bill total</span>
+              <strong>{money(billTotal)}</strong>
             </div>
           )}
 
@@ -1004,17 +1245,8 @@ export default function App() {
             >
               {busy ? "Sending…" : "Send KOT"}
             </button>
-            <p className="hint action-hint">
-              Kitchen only — no payment. Use for dine-in while customer is
-              seated, or takeaway prep.
-            </p>
-
             <div className="pay-block">
               <h3>Print &amp; settle</h3>
-              <p className="hint">
-                When customer pays — settles the order and prints the bill on
-                the phone bill printer (or counter PC if open).
-              </p>
               <div className="pay-row">
                 <button
                   type="button"
@@ -1045,6 +1277,7 @@ export default function App() {
                 </button>
               </div>
             </div>
+          </div>
           </div>
         </aside>
       </div>

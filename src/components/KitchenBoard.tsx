@@ -45,7 +45,9 @@ function normalizeCloud(order: CloudOrder): Order {
     createdAt: order.createdAt,
     notes: order.notes,
     table: order.tableName ? { name: order.tableName } : null,
-    items: (order.items || []).map((i) => ({
+    items: (order.items || [])
+      .filter((i) => i.kotSent !== false && i.printKitchen !== false)
+      .map((i) => ({
       id: i.id,
       name: i.name,
       source: i.source,
@@ -81,7 +83,9 @@ export function KitchenBoard() {
     }
 
     const unsub = subscribeKitchenOrders((cloudOrders) => {
-      setOrders(cloudOrders.map(normalizeCloud));
+      setOrders(
+        cloudOrders.map(normalizeCloud).filter((order) => order.items.length)
+      );
       setLoading(false);
     });
     return () => unsub?.();

@@ -1,9 +1,9 @@
 const SEEN_KEY = "sama_kot_printed_items";
 const BILL_SEEN_KEY = "sama_bill_printed_orders";
 
-export function loadKotPrintedSeen(): Set<string> {
+function readSeen(key: string): Set<string> {
   try {
-    const raw = sessionStorage.getItem(SEEN_KEY);
+    const raw = localStorage.getItem(key) || sessionStorage.getItem(key);
     if (!raw) return new Set();
     return new Set(JSON.parse(raw) as string[]);
   } catch {
@@ -11,12 +11,22 @@ export function loadKotPrintedSeen(): Set<string> {
   }
 }
 
-export function saveKotPrintedSeen(seen: Set<string>) {
+function writeSeen(key: string, seen: Set<string>) {
   try {
-    sessionStorage.setItem(SEEN_KEY, JSON.stringify([...seen]));
+    // Keep the newest ids so a long-running PC does not grow this forever
+    const ids = [...seen].slice(-4000);
+    localStorage.setItem(key, JSON.stringify(ids));
   } catch {
     // ignore
   }
+}
+
+export function loadKotPrintedSeen(): Set<string> {
+  return readSeen(SEEN_KEY);
+}
+
+export function saveKotPrintedSeen(seen: Set<string>) {
+  writeSeen(SEEN_KEY, seen);
 }
 
 export function markKotItemsPrinted(
@@ -32,21 +42,11 @@ export function markKotItemsPrinted(
 }
 
 export function loadBillPrintedSeen(): Set<string> {
-  try {
-    const raw = sessionStorage.getItem(BILL_SEEN_KEY);
-    if (!raw) return new Set();
-    return new Set(JSON.parse(raw) as string[]);
-  } catch {
-    return new Set();
-  }
+  return readSeen(BILL_SEEN_KEY);
 }
 
 export function saveBillPrintedSeen(seen: Set<string>) {
-  try {
-    sessionStorage.setItem(BILL_SEEN_KEY, JSON.stringify([...seen]));
-  } catch {
-    // ignore
-  }
+  writeSeen(BILL_SEEN_KEY, seen);
 }
 
 export function markBillPrinted(orderId: string) {

@@ -6,8 +6,11 @@
   "/api/auth/me/route": "/api/auth/me",
   "/api/inventory/route": "/api/inventory",
   "/api/menu/route": "/api/menu",
+  "/api/notes/route": "/api/notes",
   "/api/orders/route": "/api/orders",
+  "/api/pending-payment/route": "/api/pending-payment",
   "/api/reports/day-end/route": "/api/reports/day-end",
+  "/api/salary/route": "/api/salary",
   "/api/settings/route": "/api/settings",
   "/api/staff/route": "/api/staff",
   "/api/tables/route": "/api/tables",
@@ -17,8 +20,11 @@
   "/kitchen/page": "/kitchen",
   "/login/page": "/login",
   "/menu/page": "/menu",
+  "/notes/page": "/notes",
   "/page": "/",
+  "/pending-payment/page": "/pending-payment",
   "/pos/page": "/pos",
   "/reports/page": "/reports",
+  "/salary/page": "/salary",
   "/settings/page": "/settings"
 }

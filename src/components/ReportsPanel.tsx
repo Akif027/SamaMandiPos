@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatMoney } from "@/lib/print";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, todayBusinessDate } from "@/lib/utils";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import { deleteCloudBill, loadCloudDayOrders } from "@/lib/cloud/pos";
 import {
@@ -27,9 +27,9 @@ type Report = {
 };
 
 /** Bills live in Firebase when it is configured — build the report from there. */
-async function loadCloudReport(): Promise<Report> {
+async function loadCloudReport(businessDate: string): Promise<Report> {
   const [orders, menuRes] = await Promise.all([
-    loadCloudDayOrders(),
+    loadCloudDayOrders(businessDate),
     fetch("/api/menu?all=1"),
   ]);
   const menu = (await menuRes.json()) as {
@@ -61,38 +61,51 @@ function postJson(url: string, body: unknown) {
 export function ReportsPanel({
   userName,
   canDeleteBills,
+  canCloseDay,
 }: {
   userName: string;
   canDeleteBills: boolean;
+  canCloseDay: boolean;
 }) {
-  const [businessDate, setBusinessDate] = useState("");
+  const today = todayBusinessDate();
+  const [businessDate, setBusinessDate] = useState(today);
   const [report, setReport] = useState<Report | null>(null);
   const [closed, setClosed] = useState<unknown>(null);
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
+  const viewingToday = businessDate === today;
+  const loadId = useRef(0);
 
   const load = useCallback(async () => {
+    const id = ++loadId.current;
     try {
-      const res = await fetch("/api/reports/day-end");
+      const res = await fetch(`/api/reports/day-end?date=${businessDate}`);
       if (!res.ok) throw new Error("Could not load report");
       const data = await res.json();
-      const next: Report = useCloud ? await loadCloudReport() : data;
-      setBusinessDate(data.businessDate);
+      const next: Report = useCloud ? await loadCloudReport(businessDate) : data;
+      if (id !== loadId.current) return null;
       setClosed(data.closed);
       setReport(next);
       setLoadError("");
       return { ...next, businessDate: String(data.businessDate) };
     } catch (error) {
+      if (id !== loadId.current) return null;
       setLoadError(
         error instanceof Error ? error.message : "Could not load report"
       );
+      setTimeout(() => {
+        if (id === loadId.current) void load();
+      }, 4000);
       return null;
     }
-  }, []);
+  }, [businessDate]);
 
   useEffect(() => {
     void load();
+    const retry = () => void load();
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
   }, [load]);
 
   /** Save the sales list for one outlet, or for all of them. */
@@ -117,7 +130,7 @@ export function ReportsPanel({
   /** Remove a settled bill (a mistake or a test) from today's sales. */
   async function deleteBill(bill: SettledBill) {
     const label = `bill #${bill.orderNumber ?? "-"} (${bill.table}, ${formatMoney(bill.total)})`;
-    if (!window.confirm(`Delete ${label}? It will be removed from today's sales.`)) return;
+    if (!window.confirm(`Delete ${label}? It will be removed from this day's sales.`)) return;
     setBusy(true);
     setMessage("");
     try {
@@ -137,7 +150,9 @@ export function ReportsPanel({
           latest &&
           (await postJson(
             "/api/reports/day-end",
-            useCloud ? { cloudSummary: latest.summary } : {}
+            useCloud
+              ? { cloudSummary: latest.summary, businessDate }
+              : { businessDate }
           ));
         if (!res?.ok) {
           setMessage(`Deleted ${label}, but the closed day total was not updated`);
@@ -185,11 +200,64 @@ export function ReportsPanel({
     </div>
   );
 
+  const header = (
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 className="text-2xl font-bold">Day-end report</h1>
+        <p className="text-sm text-[var(--muted)]">
+          Bills stay saved. Pick a date to see that day and download the PDF again.
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="date"
+          value={businessDate}
+          max={today}
+          onChange={(e) => {
+            if (e.target.value) {
+              setReport(null);
+              setBusinessDate(e.target.value);
+            }
+          }}
+          className="h-12 rounded-xl border border-[var(--line)] bg-white px-3"
+        />
+        {!viewingToday && (
+          <button
+            type="button"
+            onClick={() => {
+              setReport(null);
+              setBusinessDate(today);
+            }}
+            className="touch-btn border border-[var(--line)] bg-white px-4"
+          >
+            Today
+          </button>
+        )}
+        {viewingToday && canCloseDay && (
+          <button
+            disabled={busy || !!closed || !report}
+            onClick={() => void closeDay()}
+            className={`touch-btn px-5 ${
+              closed
+                ? "bg-gray-200 text-gray-500"
+                : "bg-[var(--brand)] text-white"
+            }`}
+          >
+            {closed ? "Day already closed" : "Close day"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
   if (!report) {
     return (
-      errorBanner || (
-        <div className="p-6 text-[var(--muted)]">Loading reports…</div>
-      )
+      <div className="mx-auto max-w-[1100px] space-y-4">
+        {header}
+        {errorBanner || (
+          <div className="p-6 text-[var(--muted)]">Loading reports…</div>
+        )}
+      </div>
     );
   }
 
@@ -205,28 +273,17 @@ export function ReportsPanel({
 
   return (
     <div className="mx-auto max-w-[1100px] space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Day-end report</h1>
-          <p className="text-sm text-[var(--muted)]">Business date {businessDate}</p>
-        </div>
-        <button
-          disabled={busy || !!closed}
-          onClick={() => void closeDay()}
-          className={`touch-btn px-5 ${
-            closed
-              ? "bg-gray-200 text-gray-500"
-              : "bg-[var(--brand)] text-white"
-          }`}
-        >
-          {closed ? "Day already closed" : "Close day"}
-        </button>
-      </div>
+      {header}
 
       {errorBanner}
       {message && (
         <div className="rounded-xl bg-[#e8f3f1] px-3 py-2 text-sm text-[var(--brand-dark)]">
           {message}
+        </div>
+      )}
+      {!viewingToday && !!closed && (
+        <div className="rounded-xl bg-[#e8f3f1] px-3 py-2 text-sm text-[var(--brand-dark)]">
+          This day was closed. You can still open it and download the PDF.
         </div>
       )}
 
@@ -276,7 +333,9 @@ export function ReportsPanel({
 
       <div className="card-surface overflow-hidden">
         <div className="border-b border-[var(--line)] px-4 py-3">
-          <div className="font-bold">Settled bills today</div>
+          <div className="font-bold">
+            {viewingToday ? "Settled bills today" : `Settled bills · ${businessDate}`}
+          </div>
           {canDeleteBills && (
             <div className="text-sm text-[var(--muted)]">
               Delete a test or mistaken bill to take it out of sales and PDFs
@@ -325,7 +384,7 @@ export function ReportsPanel({
 
       <div className="card-surface overflow-hidden">
         <div className="border-b border-[var(--line)] px-4 py-3 font-bold">
-          Top selling items today
+          {viewingToday ? "Top selling items today" : `Top selling items · ${businessDate}`}
         </div>
         {topItems.length === 0 ? (
           <div className="p-6 text-sm text-[var(--muted)]">No settled sales yet</div>
@@ -401,7 +460,7 @@ function OutletCard({
       </div>
       <div className="space-y-1 px-4 py-3 text-sm">
         {sales.items.length === 0 ? (
-          <div className="text-[var(--muted)]">No items sold today</div>
+          <div className="text-[var(--muted)]">No items sold</div>
         ) : (
           sales.items.map((item) => (
             <div key={item.name} className="flex justify-between gap-3">

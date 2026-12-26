@@ -1,5 +1,7 @@
 import {
   collection,
+  doc,
+  getDoc,
   getDocs,
   query,
   where,
@@ -58,6 +60,13 @@ export async function findCloudStaffByPhone(
     }
   }
   return null;
+}
+
+export async function cloudStaffStillActive(staffId: string) {
+  const db = getFirebaseDb();
+  if (!db) return true;
+  const snap = await getDoc(doc(db, "outlets", OUTLET_ID, "staff", staffId));
+  return snap.exists() && snap.data().active !== false;
 }
 
 export async function loginWithPhonePin(phone: string, pin: string) {

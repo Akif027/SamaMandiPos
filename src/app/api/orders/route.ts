@@ -45,6 +45,17 @@ export async function GET(req: Request) {
     },
   });
 
+  if (kitchen === "1") {
+    return NextResponse.json({
+      orders: orders
+        .map((order) => ({
+          ...order,
+          items: order.items.filter((item) => item.printKitchen !== false),
+        }))
+        .filter((order) => order.items.length > 0),
+    });
+  }
+
   return NextResponse.json({ orders });
 }
 
@@ -101,6 +112,7 @@ export async function POST(req: Request) {
       quantity: number;
       notes?: string;
       lineTotal: number;
+      printKitchen: boolean;
     }> = [];
     let subtotal = 0;
 
@@ -129,6 +141,7 @@ export async function POST(req: Request) {
         quantity,
         notes: row.notes,
         lineTotal,
+        printKitchen: menuItem.printKitchen !== false,
       });
     }
 
@@ -215,6 +228,7 @@ export async function POST(req: Request) {
       notes?: string;
       lineTotal: number;
       kotSent: boolean;
+      printKitchen: boolean;
     }> = [];
 
     for (const row of items) {
@@ -242,6 +256,7 @@ export async function POST(req: Request) {
         notes: row.notes,
         lineTotal,
         kotSent: true,
+        printKitchen: menuItem.printKitchen !== false,
       });
     }
 

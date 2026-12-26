@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { clearSession, getSession } from "@/lib/auth";
+import { clearPendingUnlock } from "@/lib/pendingPin";
 import { prisma } from "@/lib/db";
 
 export async function POST() {
@@ -10,5 +11,6 @@ export async function POST() {
     });
   }
   await clearSession();
+  await clearPendingUnlock();
   return NextResponse.json({ ok: true });
 }

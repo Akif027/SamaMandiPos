@@ -61,7 +61,7 @@ export function CloudBillAutoPrint() {
         while (queueRef.current.length) {
           const seen = loadBillPrintedSeen();
           const order = queueRef.current.shift()!;
-          if (seen.has(order.id)) continue;
+          if (seen.has(order.id) || order.billPrinted) continue;
           if (!enabledRef.current) {
             markBillPrinted(order.id); // another PC prints it
             continue;
@@ -128,18 +128,33 @@ export function CloudBillAutoPrint() {
       }
     }
 
-    const unsub = subscribeSettledOrders((orders) => {
+    const unsub = subscribeSettledOrders((orders, meta) => {
+      // Wait for the server. A dropped connection can deliver an empty cache
+      // snapshot first, and treating that as "no bills yet" reprints every bill.
+      if (!meta.fromServer) return;
       if (!readyRef.current) {
         const seen = loadBillPrintedSeen();
-        for (const order of orders) seen.add(order.id);
-        saveBillPrintedSeen(seen);
+        // First launch has no history, so mark existing bills printed.
+        // After that, a reconnect only prints bills this PC has not printed yet.
+        if (seen.size === 0) {
+          for (const order of orders) seen.add(order.id);
+          saveBillPrintedSeen(seen);
+        } else {
+          for (const order of orders) {
+            // Phone or this PC is printing the bill itself
+            if (order.billPrinted || seen.has(order.id)) continue;
+            queueRef.current.push(order);
+          }
+          setTimeout(() => void drainQueue(), 600);
+        }
         readyRef.current = true;
         return;
       }
 
       const seen = loadBillPrintedSeen();
       for (const order of orders) {
-        if (!seen.has(order.id)) queueRef.current.push(order);
+        if (order.billPrinted || seen.has(order.id)) continue;
+        queueRef.current.push(order);
       }
       setTimeout(() => void drainQueue(), 600);
     });

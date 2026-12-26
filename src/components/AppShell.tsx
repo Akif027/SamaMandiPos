@@ -10,6 +10,9 @@ import {
   Settings,
   LogOut,
   BookOpen,
+  Wallet,
+  StickyNote,
+  HandCoins,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { navForRole } from "@/lib/roles";
@@ -24,6 +27,9 @@ const icons = {
   "/kitchen": ChefHat,
   "/inventory": Boxes,
   "/reports": BarChart3,
+  "/salary": Wallet,
+  "/pending-payment": HandCoins,
+  "/notes": StickyNote,
   "/settings": Settings,
 } as const;
 

@@ -8,6 +8,10 @@ function isAmount(value: unknown): value is number {
 }
 
 export async function GET() {
+  const session = await getSession();
+  if (!session || !canManage(session.role)) {
+    return NextResponse.json({ error: "Not allowed" }, { status: 403 });
+  }
   const [materials, suppliers, purchases, lowStock, recipes] = await Promise.all([
     prisma.rawMaterial.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
     prisma.supplier.findMany({ where: { active: true }, orderBy: { name: "asc" } }),

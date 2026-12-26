@@ -183,7 +183,11 @@ export function PrinterSettings({ onBack }: { onBack: () => void }) {
   }, []);
 
   function update(partial: Partial<MobilePrinterSettings>) {
-    setSettings((prev) => ({ ...prev, ...partial }));
+    setSettings((prev) => {
+      const next = { ...prev, ...partial };
+      savePrinterSettings(next);
+      return next;
+    });
   }
 
   function save() {
@@ -212,7 +216,14 @@ export function PrinterSettings({ onBack }: { onBack: () => void }) {
   return (
     <div className="shell">
       <header className="topbar">
-        <button type="button" className="ghost" onClick={onBack}>
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => {
+            savePrinterSettings(settings);
+            onBack();
+          }}
+        >
           ← Back
         </button>
         <strong>Printers</strong>

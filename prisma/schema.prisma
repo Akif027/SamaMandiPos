@@ -58,6 +58,8 @@ model MenuItem {
   archived    Boolean           @default(false)
   isFavorite  Boolean           @default(false)
   sortOrder   Int               @default(0)
+  // Off for drinks and water, which stay on the bill and stay off the kitchen ticket
+  printKitchen Boolean          @default(true)
   // Outlet that makes the item — ids in src/lib/sources.ts
   source      String            @default("SAMA_MANDI")
   categoryId  String
@@ -126,6 +128,8 @@ model OrderItem {
   notes       String?
   lineTotal   Float
   kotSent     Boolean          @default(false)
+  // Copied from the menu item when the line is added
+  printKitchen Boolean         @default(true)
   ready       Boolean          @default(false)
 }
 
@@ -252,4 +256,57 @@ model AuditLog {
 model Counter {
   name  String @id
   value Int    @default(0)
+}
+
+// Pay records are separate from login staff. A chef can be paid without a POS login.
+model SalaryStaff {
+  id          String          @id @default(cuid())
+  name        String
+  // Blank when this person is not paid a fixed daily amount
+  dailyAmount Float?
+  note        String?
+  active      Boolean         @default(true)
+  sortOrder   Int             @default(0)
+  createdAt   DateTime        @default(now())
+  payments    SalaryPayment[]
+}
+
+model SalaryPayment {
+  id        String      @id @default(cuid())
+  staffId   String
+  staff     SalaryStaff @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  paidOn    String
+  amount    Float
+  note      String?
+  createdAt DateTime    @default(now())
+}
+
+model AppNote {
+  id        String   @id @default(cuid())
+  text      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Customer credit. Debt entries raise the balance; payments reduce it.
+model PendingPerson {
+  id        String         @id @default(cuid())
+  name      String
+  note      String?
+  active    Boolean        @default(true)
+  sortOrder Int            @default(0)
+  createdAt DateTime       @default(now())
+  entries   PendingEntry[]
+}
+
+model PendingEntry {
+  id        String        @id @default(cuid())
+  personId  String
+  person    PendingPerson @relation(fields: [personId], references: [id], onDelete: Cascade)
+  // DEBT adds to what they owe. PAID reduces it.
+  kind      String
+  paidOn    String
+  amount    Float
+  note      String?
+  createdAt DateTime      @default(now())
 }

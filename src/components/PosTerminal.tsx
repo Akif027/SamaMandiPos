@@ -18,6 +18,7 @@ import {
   type CloudOrder,
 } from "@/lib/cloud/pos";
 import { SourceTag } from "@/components/SourceTag";
+import { needsKitchenPrint } from "@/lib/kitchenPrint";
 import { markBillPrinted, markKotItemsPrinted } from "@/lib/kotPrintSeen";
 import { buildBillTicket, buildKitchenTicket } from "@/lib/escpos";
 import {
@@ -43,6 +44,7 @@ type MenuItem = {
   variants: Variant[];
   categoryId?: string;
   source?: string | null;
+  printKitchen?: boolean;
 };
 type Category = {
   id: string;
@@ -60,6 +62,7 @@ type OrderItemRow = {
   unitPrice: number;
   quantity: number;
   lineTotal?: number;
+  printKitchen?: boolean;
 };
 type Table = {
   id: string;
@@ -87,6 +90,7 @@ type CartLine = {
   variantName?: string;
   unitPrice: number;
   quantity: number;
+  printKitchen?: boolean;
   orderItemId?: string;
   sent?: boolean;
 };
@@ -103,6 +107,7 @@ function linesFromOrderItems(items: OrderItemRow[]): CartLine[] {
     variantName: item.variantName || undefined,
     unitPrice: item.unitPrice,
     quantity: item.quantity,
+    printKitchen: item.printKitchen,
     orderItemId: item.id,
     sent: true,
   }));
@@ -201,9 +206,14 @@ export function PosTerminal() {
     }
 
     let alive = true;
-    void loadCloudMenu()
-      .then((cats) => {
-        if (alive) {
+    const loadMenu = () =>
+      loadCloudMenu()
+        .then((cats) => {
+          if (!alive) return;
+          if (!cats.length) {
+            setTimeout(() => void loadMenu(), 3000);
+            return;
+          }
           setCategories(
             cats.map((c) => ({
               id: c.id,
@@ -217,16 +227,20 @@ export function PosTerminal() {
                 isFavorite: i.isFavorite,
                 variants: i.variants,
                 source: i.source,
+                printKitchen: i.printKitchen,
                 categoryId: c.id,
               })),
             }))
           );
-        }
-      })
-      .catch(() => {
-        // Menu only — never overwrite live Firebase floor with local SQLite tables
-        void loadLocalMenuOnly();
-      });
+        })
+        .catch(() => {
+          // Keep whatever menu is already on screen and try again shortly
+          if (alive) setTimeout(() => void loadMenu(), 3000);
+        });
+    void loadMenu();
+    const onOnline = () => void loadMenu();
+    window.addEventListener("online", onOnline);
+    const menuTimer = setInterval(() => void loadMenu(), 20000);
 
     const unsub = subscribeCloudFloor(
       (nextAreas) => {
@@ -254,6 +268,8 @@ export function PosTerminal() {
 
     return () => {
       alive = false;
+      window.removeEventListener("online", onOnline);
+      clearInterval(menuTimer);
       unsub?.();
     };
   }, [loadLocal, loadLocalMenuOnly, loadSettings]);
@@ -417,6 +433,7 @@ export function PosTerminal() {
           variantId: variant?.id,
           name: item.name,
           source: item.source,
+          printKitchen: item.printKitchen,
           variantName: variant?.name,
           unitPrice,
           quantity: 1,
@@ -506,8 +523,16 @@ export function PosTerminal() {
     notes?: string | null;
     items: OrderItemRow[];
   }, onlyNew?: OrderItemRow[]) {
-    const items = onlyNew?.length ? onlyNew : order.items;
-    if (!items?.length) return;
+    const requested = onlyNew?.length ? onlyNew : order.items;
+    const items = (requested || []).filter((item) => needsKitchenPrint(item));
+    // Mark every line, including drinks, so auto-print does not send them later
+    if (order.id && requested?.length) {
+      markKotItemsPrinted(
+        order.id,
+        requested.map((i) => i.id)
+      );
+    }
+    if (!items.length) return;
     if (useCloud && !printers.enabled) {
       // The PC with the printer prints this from Firebase. Give it a moment to
       // see the KOT, since a bill paid straight away leaves the kitchen list.
@@ -537,12 +562,6 @@ export function PosTerminal() {
         notes: order.notes,
       })
     );
-    if (order.id) {
-      markKotItemsPrinted(
-        order.id,
-        items.map((i) => i.id)
-      );
-    }
     if (result.ok) {
       showToast(`Kitchen printed · KOT #${order.orderNumber}`);
     } else {
@@ -566,6 +585,8 @@ export function PosTerminal() {
     total: number;
   }) {
     if (useCloud && !printers.enabled) return;
+    // Remember this before the printer finishes, so auto-print does not print it again
+    if (order.id) markBillPrinted(order.id);
     const html = counterBillHtml({
       outlet,
       orderNumber: order.orderNumber,
@@ -615,7 +636,6 @@ export function PosTerminal() {
         payMethod,
       })
     );
-    if (order.id) markBillPrinted(order.id);
     if (!result.ok) showToast(result.error || "Bill print failed");
   }
 
@@ -650,21 +670,31 @@ export function PosTerminal() {
               variantId: l.variantId,
               name: l.name,
               source: l.source,
+              printKitchen: l.printKitchen,
               variantName: l.variantName,
               unitPrice: l.unitPrice,
               quantity: l.quantity,
             })),
             packaging,
-            discount
+            discount,
+            !settleNow || mode === "TAKEAWAY"
           );
           order = added.order;
-          await printKitchen(
-            {
-              ...order,
-              table: { name: order.tableName || selectedTable?.name },
-            },
-            added.added
-          );
+          // Pay prints the bill only. Kitchen ticket is for the KOT button, or takeaway.
+          if (!settleNow || mode === "TAKEAWAY") {
+            await printKitchen(
+              {
+                ...order,
+                table: { name: order.tableName || selectedTable?.name },
+              },
+              added.added
+            );
+          } else {
+            markKotItemsPrinted(
+              order.id,
+              added.added.map((item) => item.id)
+            );
+          }
         } else if (!activeOrderId && toSend.length) {
           order = await createCloudOrder({
             type: mode,
@@ -679,15 +709,24 @@ export function PosTerminal() {
               variantId: l.variantId,
               name: l.name,
               source: l.source,
+              printKitchen: l.printKitchen,
               variantName: l.variantName,
               unitPrice: l.unitPrice,
               quantity: l.quantity,
             })),
+            sendKot: !settleNow || mode === "TAKEAWAY",
           });
-          await printKitchen({
-            ...order,
-            table: { name: order.tableName || selectedTable?.name },
-          });
+          if (!settleNow || mode === "TAKEAWAY") {
+            await printKitchen({
+              ...order,
+              table: { name: order.tableName || selectedTable?.name },
+            });
+          } else {
+            markKotItemsPrinted(
+              order.id,
+              order.items.map((item) => item.id)
+            );
+          }
         }
 
         if (settleNow) {
@@ -700,7 +739,9 @@ export function PosTerminal() {
             id,
             payMethod,
             packaging,
-            discount
+            discount,
+            printers.enabled,
+            { name: customerName, phone: customerPhone }
           );
           await printBill({
             ...settled,
@@ -765,17 +806,20 @@ export function PosTerminal() {
           return;
         }
         order = added.order;
-        await printKitchen(
-          order!,
-          toSend.map((l) => ({
-            id: l.key,
-            name: l.name,
-            source: l.source,
-            variantName: l.variantName,
-            quantity: l.quantity,
-            unitPrice: l.unitPrice,
-          }))
-        );
+        if (!settleNow || mode === "TAKEAWAY") {
+          await printKitchen(
+            order!,
+            toSend.map((l) => ({
+              id: l.key,
+              name: l.name,
+              source: l.source,
+              variantName: l.variantName,
+              quantity: l.quantity,
+              unitPrice: l.unitPrice,
+              printKitchen: l.printKitchen,
+            }))
+          );
+        }
 
         if (settleNow) {
           const settleRes = await fetch("/api/orders", {
@@ -858,7 +902,9 @@ export function PosTerminal() {
       }
 
       order = created.order;
-      await printKitchen(order!);
+      if (!settleNow || mode === "TAKEAWAY") {
+        await printKitchen(order!);
+      }
 
       if (settleNow) {
         const settleRes = await fetch("/api/orders", {

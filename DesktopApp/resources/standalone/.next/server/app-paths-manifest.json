@@ -6,8 +6,11 @@
   "/api/auth/me/route": "app/api/auth/me/route.js",
   "/api/inventory/route": "app/api/inventory/route.js",
   "/api/menu/route": "app/api/menu/route.js",
+  "/api/notes/route": "app/api/notes/route.js",
   "/api/orders/route": "app/api/orders/route.js",
+  "/api/pending-payment/route": "app/api/pending-payment/route.js",
   "/api/reports/day-end/route": "app/api/reports/day-end/route.js",
+  "/api/salary/route": "app/api/salary/route.js",
   "/api/settings/route": "app/api/settings/route.js",
   "/api/staff/route": "app/api/staff/route.js",
   "/api/tables/route": "app/api/tables/route.js",
@@ -17,8 +20,11 @@
   "/kitchen/page": "app/kitchen/page.js",
   "/login/page": "app/login/page.js",
   "/menu/page": "app/menu/page.js",
+  "/notes/page": "app/notes/page.js",
   "/page": "app/page.js",
+  "/pending-payment/page": "app/pending-payment/page.js",
   "/pos/page": "app/pos/page.js",
   "/reports/page": "app/reports/page.js",
+  "/salary/page": "app/salary/page.js",
   "/settings/page": "app/settings/page.js"
 }

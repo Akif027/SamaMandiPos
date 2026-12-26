@@ -59,6 +59,10 @@ export function InventoryPanel() {
 
   const load = useCallback(async () => {
     const res = await fetch("/api/inventory");
+    if (!res.ok) {
+      setMessage("Could not load inventory");
+      return;
+    }
     const data = await res.json();
     setMaterials(data.materials || []);
     setSuppliers(data.suppliers || []);

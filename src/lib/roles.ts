@@ -27,6 +27,10 @@ export function canViewReports(role: string) {
   return role === "OWNER" || role === "MANAGER" || role === "CASHIER";
 }
 
+export function canTrackPay(role: string) {
+  return role === "OWNER" || role === "MANAGER";
+}
+
 export function canUsePos(role: string) {
   return ALL_ROLES.includes(role as Role);
 }
@@ -42,6 +46,9 @@ export function navForRole(role: string) {
     { href: "/kitchen", label: "Kitchen", show: canUseKitchen(role) },
     { href: "/inventory", label: "Inventory", show: canViewInventory(role) },
     { href: "/reports", label: "Reports", show: canViewReports(role) },
+    { href: "/salary", label: "Salary", show: canTrackPay(role) },
+    { href: "/pending-payment", label: "Pending Payment", show: canTrackPay(role) },
+    { href: "/notes", label: "Notes", show: canTrackPay(role) },
     { href: "/settings", label: "Settings", show: canManage(role) },
   ].filter((item) => item.show);
 }

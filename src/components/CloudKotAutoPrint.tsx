@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import {
   subscribeKitchenOrders,
+  subscribeSettledOrders,
   type CloudOrder,
 } from "@/lib/cloud/pos";
 import { kitchenTicketHtml, printHtml } from "@/lib/print";
@@ -13,6 +14,7 @@ import {
   markKotItemsPrinted,
   saveKotPrintedSeen,
 } from "@/lib/kotPrintSeen";
+import { needsKitchenPrint } from "@/lib/kitchenPrint";
 
 function notify(message: string, kind: "ok" | "bad" = "bad") {
   if (typeof window === "undefined") return;
@@ -71,10 +73,21 @@ export function CloudKotAutoPrint() {
         while (queueRef.current.length) {
           const seen = loadKotPrintedSeen();
           const order = queueRef.current.shift()!;
-          const freshIds = (order.items || [])
-            .filter((i) => i.kotSent !== false)
-            .map((i) => `${order.id}:${i.id}`)
-            .filter((id) => !seen.has(id));
+          const fresh = (order.items || []).filter(
+            (i) => i.kotSent !== false && !i.kotPrinted && !seen.has(`${order.id}:${i.id}`)
+          );
+          const skipped = fresh.filter((i) => !needsKitchenPrint(i));
+          if (skipped.length) {
+            markKotItemsPrinted(
+              order.id,
+              skipped.map((i) => i.id)
+            );
+            for (const item of skipped) seen.add(`${order.id}:${item.id}`);
+          }
+
+          const freshIds = fresh
+            .filter((i) => needsKitchenPrint(i))
+            .map((i) => `${order.id}:${i.id}`);
 
           if (!freshIds.length) continue;
 
@@ -146,7 +159,7 @@ export function CloudKotAutoPrint() {
         const isRecent =
           treatRecentAsNew && (order.updatedAt || 0) >= bootAt - 5000;
         const hasNew = (order.items || []).some((i) => {
-          if (i.kotSent === false) return false;
+          if (!needsKitchenPrint(i) || i.kotPrinted) return false;
           const key = `${order.id}:${i.id}`;
           if (seen.has(key)) return false;
           // On first snapshot: only print recent KOTs; older ones mark seen
@@ -158,7 +171,9 @@ export function CloudKotAutoPrint() {
           // subsequent snapshots — any unseen item
           const unseen = (order.items || []).some(
             (i) =>
-              i.kotSent !== false && !seen.has(`${order.id}:${i.id}`)
+              needsKitchenPrint(i) &&
+              !i.kotPrinted &&
+              !seen.has(`${order.id}:${i.id}`)
           );
           if (unseen) queueRef.current.push(order);
           continue;
@@ -176,9 +191,13 @@ export function CloudKotAutoPrint() {
       }
     }
 
-    const unsub = subscribeKitchenOrders((orders) => {
+    const unsub = subscribeKitchenOrders((orders, meta) => {
+      if (!meta.fromServer) return;
       if (!readyRef.current) {
-        enqueueNew(orders, true);
+        // First launch marks old kitchen tickets seen. Later reconnects
+        // print only tickets this PC has not printed yet.
+        const seen = loadKotPrintedSeen();
+        enqueueNew(orders, seen.size === 0);
         readyRef.current = true;
         setTimeout(() => void drainQueue(), 400);
         return;
@@ -188,7 +207,28 @@ export function CloudKotAutoPrint() {
       setTimeout(() => void drainQueue(), 500);
     });
 
-    return () => unsub?.();
+    // Takeaway pay can settle before the kitchen list is seen. Print those tickets too.
+    const takeawayReadyRef = { current: false };
+    const unsubSettled = subscribeSettledOrders((orders, meta) => {
+      if (!meta.fromServer || !readyRef.current) return;
+      const takeaway = orders.filter((order) => order.type === "TAKEAWAY");
+      if (!takeawayReadyRef.current) {
+        const seen = loadKotPrintedSeen();
+        for (const order of takeaway) {
+          for (const item of order.items || []) seen.add(`${order.id}:${item.id}`);
+        }
+        saveKotPrintedSeen(seen);
+        takeawayReadyRef.current = true;
+        return;
+      }
+      enqueueNew(takeaway, false);
+      setTimeout(() => void drainQueue(), 500);
+    });
+
+    return () => {
+      unsub?.();
+      unsubSettled?.();
+    };
   }, []);
 
   return null;

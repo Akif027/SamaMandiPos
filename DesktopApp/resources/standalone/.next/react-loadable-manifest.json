@@ -3,31 +3,31 @@
     "id": 3167,
     "files": [
       "static/chunks/bc98253f.ec375334cc792f81.js",
-      "static/chunks/902.0b90d5844bed5b9d.js"
+      "static/chunks/5902.9457886c48ebf68d.js"
     ]
   },
   "..\\node_modules\\jspdf\\dist\\jspdf.es.min.js -> dompurify": {
     "id": 91992,
     "files": [
-      "static/chunks/992.1e20e610f75ffc2e.js"
+      "static/chunks/1992.1a2f01306c595146.js"
     ]
   },
   "..\\node_modules\\jspdf\\dist\\jspdf.es.min.js -> html2canvas": {
     "id": 82201,
     "files": [
-      "static/chunks/ad2866b8.8df90f687a7bdf79.js"
+      "static/chunks/ad2866b8.425b07dd7da8e49b.js"
     ]
   },
   "..\\node_modules\\next\\dist\\client\\index.js -> ../pages/_app": {
     "id": 41966,
     "files": [
-      "static/chunks/966.83c76036c0a8ff77.js"
+      "static/chunks/1966.b8f83f7ba376c962.js"
     ]
   },
   "..\\node_modules\\next\\dist\\client\\index.js -> ../pages/_error": {
     "id": 3899,
     "files": [
-      "static/chunks/899.b630575cb00841a2.js"
+      "static/chunks/3899.d4d0ae202f418161.js"
     ]
   },
   "lib\\print.ts -> ./escpos": {
@@ -37,15 +37,15 @@
   "lib\\salesPdf.ts -> jspdf": {
     "id": 18831,
     "files": [
-      "static/chunks/2f0b94e8.7e2e6bbc3f117955.js",
-      "static/chunks/164f4fb6.8276d70b7828a171.js",
-      "static/chunks/856.13cc70096322fe21.js"
+      "static/chunks/2f0b94e8.c640c86c6c16f5bc.js",
+      "static/chunks/164f4fb6.9427c394a2f7cdbb.js",
+      "static/chunks/1856.8b2336a0a0257f07.js"
     ]
   },
   "lib\\salesPdf.ts -> jspdf-autotable": {
     "id": 13280,
     "files": [
-      "static/chunks/280.ceb94a5a4a63e610.js"
+      "static/chunks/3280.4b0685a864906727.js"
     ]
   }
 }

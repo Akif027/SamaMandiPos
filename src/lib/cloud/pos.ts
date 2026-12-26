@@ -4,9 +4,12 @@ import {
   collection,
   doc,
   getDoc,
+  enableNetwork,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
+  type QuerySnapshot,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -29,6 +32,9 @@ export type CloudOrderItem = {
   lineTotal: number;
   notes?: string | null;
   kotSent?: boolean;
+  kotPrinted?: boolean;
+  /** False keeps the line on the bill and off the kitchen ticket. */
+  printKitchen?: boolean;
   ready?: boolean;
 };
 
@@ -54,6 +60,8 @@ export type CloudOrder = {
   updatedAt?: number;
   cashierName?: string | null;
   payMethod?: string | null;
+  /** Set when the device that settled the bill is printing it itself. */
+  billPrinted?: boolean;
 };
 
 export type CloudTable = {
@@ -91,6 +99,7 @@ export type CloudMenuItem = {
   isFavorite: boolean;
   categoryId: string;
   source?: string | null;
+  printKitchen?: boolean;
   sortOrder?: number;
   variants: CloudMenuVariant[];
 };
@@ -175,6 +184,7 @@ type MenuUpload = Array<{
     archived?: boolean;
     isFavorite: boolean;
     source?: string | null;
+    printKitchen?: boolean;
     sortOrder?: number;
     variants: Array<{ id: string; name: string; priceDelta: number; active?: boolean }>;
   }>;
@@ -208,6 +218,7 @@ function addMenuToBatch(
           isFavorite: !!item.isFavorite,
           categoryId: cat.id,
           source: item.source || null,
+          printKitchen: item.printKitchen !== false,
           sortOrder: item.sortOrder || 0,
           variants: item.variants || [],
         },
@@ -322,6 +333,7 @@ export async function saveCloudMenuItem(item: CloudMenuItem) {
       isFavorite: item.isFavorite,
       categoryId: item.categoryId,
       source: item.source || null,
+      printKitchen: item.printKitchen !== false,
       variants: item.variants,
     },
     { merge: true }
@@ -337,29 +349,61 @@ export async function archiveCloudMenuItem(itemId: string) {
   );
 }
 
-/** Every order created today (local time), whatever its status. */
-export async function loadCloudDayOrders(): Promise<CloudOrder[]> {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
+/** Orders created on one local date, whatever their status. Defaults to today. */
+export async function loadCloudDayOrders(
+  businessDate = todayBusinessDate()
+): Promise<CloudOrder[]> {
+  const [year, month, day] = businessDate.split("-").map(Number);
+  const start = new Date(year, month - 1, day, 0, 0, 0, 0);
+  const end = new Date(year, month - 1, day + 1, 0, 0, 0, 0);
   // createdAt is a UTC ISO string, so string order is time order
-  const snap = await getDocs(
-    query(
-      oCol(dbOrThrow(), "orders"),
-      where("createdAt", ">=", start.toISOString())
-    )
-  );
-  return snap.docs.map((d) => ({
-    id: d.id,
-    ...(d.data() as Omit<CloudOrder, "id">),
-  }));
+  const db = dbOrThrow();
+  const [createdSnap, settledSnap, openSnap] = await Promise.all([
+    getDocsFromServer(
+      query(
+        oCol(db, "orders"),
+        where("createdAt", ">=", start.toISOString()),
+        where("createdAt", "<", end.toISOString())
+      )
+    ),
+    getDocsFromServer(
+      query(
+        oCol(db, "orders"),
+        where("settledAt", ">=", start.toISOString()),
+        where("settledAt", "<", end.toISOString())
+      )
+    ),
+    getDocsFromServer(
+      query(
+        oCol(db, "orders"),
+        where("status", "in", ["OPEN", "KOT_SENT", "READY", "BILLED"])
+      )
+    ),
+  ]);
+  const byId = new Map<string, CloudOrder>();
+  for (const snap of [createdSnap, settledSnap, openSnap]) {
+    for (const d of snap.docs) {
+      byId.set(d.id, { id: d.id, ...(d.data() as Omit<CloudOrder, "id">) });
+    }
+  }
+  return [...byId.values()];
 }
 
 export async function loadCloudMenu(): Promise<CloudCategory[]> {
   const db = dbOrThrow();
-  const [catSnap, itemSnap] = await Promise.all([
-    getDocs(oCol(db, "menuCategories")),
-    getDocs(oCol(db, "menuItems")),
-  ]);
+  let catSnap;
+  let itemSnap;
+  try {
+    [catSnap, itemSnap] = await Promise.all([
+      getDocsFromServer(oCol(db, "menuCategories")),
+      getDocsFromServer(oCol(db, "menuItems")),
+    ]);
+  } catch {
+    [catSnap, itemSnap] = await Promise.all([
+      getDocs(oCol(db, "menuCategories")),
+      getDocs(oCol(db, "menuItems")),
+    ]);
+  }
 
   const items = itemSnap.docs
     .map((d) => {
@@ -374,8 +418,11 @@ export async function loadCloudMenu(): Promise<CloudCategory[]> {
         isFavorite: !!data.isFavorite,
         categoryId: String(data.categoryId || ""),
         source: data.source ? String(data.source) : null,
+        printKitchen: data.printKitchen !== false,
         sortOrder: Number(data.sortOrder || 0),
-        variants: Array.isArray(data.variants) ? data.variants : [],
+        variants: (Array.isArray(data.variants) ? data.variants : []).filter(
+          (variant) => variant.active !== false
+        ),
       } satisfies CloudMenuItem;
     })
     .filter((i) => !i.archived && i.available);
@@ -529,6 +576,59 @@ export async function syncCloudFloor(
   await batch.commit();
 }
 
+/**
+ * Keep a Firestore listener alive across a dropped connection.
+ * An empty cache snapshot must not wipe the screen, and a failed listener
+ * has to be started again when the internet returns.
+ */
+function watchCollection(
+  db: NonNullable<ReturnType<typeof getFirebaseDb>>,
+  name: string,
+  onSnap: (snap: QuerySnapshot) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  let stopped = false;
+  let unsub: Unsubscribe | null = null;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+
+  const start = () => {
+    if (stopped) return;
+    unsub = onSnapshot(
+      oCol(db, name),
+      { includeMetadataChanges: true },
+      (snap) => {
+        // Offline cache can arrive empty and would wipe tables, menu, and bills
+        if (snap.metadata.fromCache && snap.empty) return;
+        onSnap(snap);
+      },
+      (err) => {
+        onError?.(err);
+        unsub = null;
+        if (!stopped) retry = setTimeout(start, 2000);
+      }
+    );
+  };
+
+  const onOnline = () => {
+    if (stopped) return;
+    if (retry) clearTimeout(retry);
+    void enableNetwork(db).catch(() => undefined);
+    unsub?.();
+    unsub = null;
+    start();
+  };
+
+  if (typeof window !== "undefined") window.addEventListener("online", onOnline);
+  start();
+
+  return () => {
+    stopped = true;
+    if (retry) clearTimeout(retry);
+    unsub?.();
+    if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
+  };
+}
+
 export function subscribeCloudFloor(
   onData: (areas: ReturnType<typeof buildAreas>) => void,
   onTakeaways?: (orders: CloudOrder[]) => void,
@@ -544,8 +644,9 @@ export function subscribeCloudFloor(
 
   const emit = () => onData(buildAreas(areas, tables, orders));
 
-  const unsubAreas = onSnapshot(
-    oCol(db, "areas"),
+  const unsubAreas = watchCollection(
+    db,
+    "areas",
     (snap) => {
       areas = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
       emit();
@@ -553,8 +654,9 @@ export function subscribeCloudFloor(
     (err) => onError?.(err)
   );
 
-  const unsubTables = onSnapshot(
-    oCol(db, "tables"),
+  const unsubTables = watchCollection(
+    db,
+    "tables",
     (snap) => {
       tables = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
       emit();
@@ -564,8 +666,9 @@ export function subscribeCloudFloor(
 
   // Listen to all orders and filter client-side — avoids silent Firestore `in`
   // query / index failures that can leave the PC floor stuck while phone updates.
-  const unsubOrders = onSnapshot(
-    oCol(db, "orders"),
+  const unsubOrders = watchCollection(
+    db,
+    "orders",
     (snap) => {
       const open = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }))
@@ -589,21 +692,22 @@ export function subscribeCloudFloor(
 }
 
 export function subscribeKitchenOrders(
-  onData: (orders: CloudOrder[]) => void,
+  onData: (orders: CloudOrder[], meta: { fromServer: boolean }) => void,
   onError?: (err: Error) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured()) return null;
   const db = getFirebaseDb();
   if (!db) return null;
 
-  return onSnapshot(
-    oCol(db, "orders"),
+  return watchCollection(
+    db,
+    "orders",
     (snap) => {
       const orders = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }))
         .filter((o) => ["KOT_SENT", "READY"].includes(o.status))
         .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
-      onData(orders);
+      onData(orders, { fromServer: !snap.metadata.fromCache });
     },
     (err) => onError?.(err)
   );
@@ -611,21 +715,22 @@ export function subscribeKitchenOrders(
 
 /** Live settled bills — used by desktop to auto-print when phone pays */
 export function subscribeSettledOrders(
-  onData: (orders: CloudOrder[]) => void,
+  onData: (orders: CloudOrder[], meta: { fromServer: boolean }) => void,
   onError?: (err: Error) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured()) return null;
   const db = getFirebaseDb();
   if (!db) return null;
 
-  return onSnapshot(
-    oCol(db, "orders"),
+  return watchCollection(
+    db,
+    "orders",
     (snap) => {
       const orders = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }))
         .filter((o) => o.status === "SETTLED")
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      onData(orders);
+      onData(orders, { fromServer: !snap.metadata.fromCache });
     },
     (err) => onError?.(err)
   );
@@ -649,15 +754,32 @@ export async function createCloudOrder(input: {
     unitPrice: number;
     quantity: number;
     source?: string | null;
+    printKitchen?: boolean;
   }>;
+  /** Dine-in pay settles without a kitchen ticket. */
+  sendKot?: boolean;
 }) {
   const db = dbOrThrow();
+  if (input.type === "DINE_IN" && input.tableId) {
+    const openSnap = await getDocs(
+      query(oCol(db, "orders"), where("tableId", "==", input.tableId))
+    );
+    const taken = openSnap.docs.some((d) => {
+      const data = d.data();
+      return (
+        data.type === "DINE_IN" &&
+        ["OPEN", "KOT_SENT", "READY", "BILLED"].includes(String(data.status))
+      );
+    });
+    if (taken) throw new Error("This table already has an open order");
+  }
   const orderNumber = await nextCounter("order");
   const tokenNumber =
     input.type === "TAKEAWAY"
       ? await nextCounter(`token-${todayBusinessDate()}`)
       : null;
 
+  const sendKot = input.sendKot !== false;
   const items: CloudOrderItem[] = input.items.map((row, index) => {
     const quantity = Math.max(1, row.quantity || 1);
     return {
@@ -670,7 +792,8 @@ export async function createCloudOrder(input: {
       unitPrice: row.unitPrice,
       quantity,
       lineTotal: Number((row.unitPrice * quantity).toFixed(2)),
-      kotSent: true,
+      kotSent: sendKot,
+      printKitchen: row.printKitchen !== false,
       ready: false,
     };
   });
@@ -690,7 +813,7 @@ export async function createCloudOrder(input: {
     orderNumber,
     tokenNumber,
     type: input.type,
-    status: "KOT_SENT",
+    status: sendKot ? "KOT_SENT" : "OPEN",
     tableId: input.tableId || null,
     tableName: input.tableName || null,
     customerName: input.customerName || null,
@@ -721,136 +844,156 @@ export async function addItemsToCloudOrder(
     unitPrice: number;
     quantity: number;
     source?: string | null;
+    printKitchen?: boolean;
   }>,
   packagingFee?: number,
-  newDiscount?: number
+  newDiscount?: number,
+  sendKot = true
 ) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);
-  const snap = await getDoc(ref);
-  if (!snap.exists()) throw new Error("Order not found");
-  const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
-  if (["SETTLED", "CANCELLED"].includes(order.status)) {
-    throw new Error("Order not editable");
-  }
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Order not found");
+    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
+    if (["SETTLED", "CANCELLED", "DELETED"].includes(order.status)) {
+      throw new Error("Order not editable");
+    }
 
-  const extras: CloudOrderItem[] = newItems.map((row, index) => {
-    const quantity = Math.max(1, row.quantity || 1);
-    return {
-      id: `item_${Date.now()}_${index}`,
-      menuItemId: row.menuItemId,
-      source: row.source || null,
-      variantId: row.variantId || null,
-      name: row.name,
-      variantName: row.variantName || null,
-      unitPrice: row.unitPrice,
-      quantity,
-      lineTotal: Number((row.unitPrice * quantity).toFixed(2)),
-      kotSent: true,
-      ready: false,
+    const extras: CloudOrderItem[] = newItems.map((row, index) => {
+      const quantity = Math.max(1, row.quantity || 1);
+      return {
+        id: `item_${Date.now()}_${index}`,
+        menuItemId: row.menuItemId,
+        source: row.source || null,
+        variantId: row.variantId || null,
+        name: row.name,
+        variantName: row.variantName || null,
+        unitPrice: row.unitPrice,
+        quantity,
+        lineTotal: Number((row.unitPrice * quantity).toFixed(2)),
+        kotSent: sendKot,
+        printKitchen: row.printKitchen !== false,
+        ready: false,
+      };
+    });
+
+    const items = [...(order.items || []), ...extras];
+    const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
+    const packaging = packagingFee ?? (order.packagingFee || 0);
+    const discount = newDiscount ?? (order.discount || 0);
+    const { taxAmount, total } = recomputeTotals({
+      subtotal,
+      discount,
+      packagingFee: packaging,
+    });
+
+    const updated: CloudOrder = {
+      ...order,
+      items,
+      subtotal,
+      discount,
+      taxAmount,
+      packagingFee: packaging,
+      total,
+      status: sendKot ? "KOT_SENT" : order.status,
+      updatedAt: Date.now(),
     };
+    tx.set(ref, stripUndefined(updated));
+    return { order: updated, added: extras };
   });
-
-  const items = [...(order.items || []), ...extras];
-  const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-  const packaging = packagingFee ?? (order.packagingFee || 0);
-  const discount = newDiscount ?? (order.discount || 0);
-  const { taxAmount, total } = recomputeTotals({
-    subtotal,
-    discount,
-    packagingFee: packaging,
-  });
-
-  const updated: CloudOrder = {
-    ...order,
-    items,
-    subtotal,
-    discount,
-    taxAmount,
-    packagingFee: packaging,
-    total,
-    status: "KOT_SENT",
-    updatedAt: Date.now(),
-  };
-  await setDoc(ref, stripUndefined(updated));
-  return { order: updated, added: extras };
 }
 
 export async function removeCloudOrderItem(orderId: string, itemId: string) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);
-  const snap = await getDoc(ref);
-  if (!snap.exists()) throw new Error("Order not found");
-  const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
-  const items = (order.items || []).filter((i) => i.id !== itemId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Order not found");
+    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
+    if (["SETTLED", "CANCELLED", "DELETED"].includes(order.status)) {
+      throw new Error("This bill is already closed");
+    }
+    const items = (order.items || []).filter((i) => i.id !== itemId);
 
-  if (!items.length) {
-    await setDoc(
-      ref,
-      stripUndefined({
-        ...order,
-        items: [],
-        subtotal: 0,
-        taxAmount: 0,
-        total: 0,
-        status: "CANCELLED",
-        updatedAt: Date.now(),
-      })
-    );
-    return { cleared: true as const, order: null };
-  }
+    if (!items.length) {
+      tx.set(
+        ref,
+        stripUndefined({
+          ...order,
+          items: [],
+          subtotal: 0,
+          taxAmount: 0,
+          total: 0,
+          status: "CANCELLED",
+          updatedAt: Date.now(),
+        })
+      );
+      return { cleared: true as const, order: null };
+    }
 
-  const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-  const { taxAmount, total } = recomputeTotals({
-    subtotal,
-    discount: order.discount || 0,
-    packagingFee: order.packagingFee || 0,
+    const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
+    const { taxAmount, total } = recomputeTotals({
+      subtotal,
+      discount: order.discount || 0,
+      packagingFee: order.packagingFee || 0,
+    });
+    const updated = {
+      ...order,
+      items,
+      subtotal,
+      taxAmount,
+      total,
+      updatedAt: Date.now(),
+    };
+    tx.set(ref, stripUndefined(updated));
+    return { cleared: false as const, order: updated };
   });
-  const updated = {
-    ...order,
-    items,
-    subtotal,
-    taxAmount,
-    total,
-    updatedAt: Date.now(),
-  };
-  await setDoc(ref, stripUndefined(updated));
-  return { cleared: false as const, order: updated };
 }
 
 export async function settleCloudOrder(
   orderId: string,
   payMethod: string,
   packagingFee?: number,
-  newDiscount?: number
+  newDiscount?: number,
+  billPrinted = false,
+  customer?: { name?: string; phone?: string }
 ) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);
-  const snap = await getDoc(ref);
-  if (!snap.exists()) throw new Error("Order not found");
-  const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
-  const subtotal = (order.items || []).reduce((s, i) => s + i.lineTotal, 0);
-  const packaging = packagingFee ?? (order.packagingFee || 0);
-  const discount = newDiscount ?? (order.discount || 0);
-  const { taxAmount, total } = recomputeTotals({
-    subtotal,
-    discount,
-    packagingFee: packaging,
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Order not found");
+    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
+    if (!["OPEN", "KOT_SENT", "READY", "BILLED"].includes(order.status)) {
+      throw new Error("This bill is already settled");
+    }
+    const subtotal = (order.items || []).reduce((s, i) => s + i.lineTotal, 0);
+    const packaging = packagingFee ?? (order.packagingFee || 0);
+    const discount = newDiscount ?? (order.discount || 0);
+    const { taxAmount, total } = recomputeTotals({
+      subtotal,
+      discount,
+      packagingFee: packaging,
+    });
+    const updated = {
+      ...order,
+      customerName: customer?.name?.trim() || order.customerName || null,
+      customerPhone: customer?.phone?.trim() || order.customerPhone || null,
+      subtotal,
+      discount,
+      taxAmount,
+      packagingFee: packaging,
+      total,
+      status: "SETTLED",
+      payMethod,
+      billPrinted,
+      settledAt: new Date().toISOString(),
+      updatedAt: Date.now(),
+    };
+    tx.set(ref, stripUndefined(updated));
+    return updated;
   });
-  const updated = {
-    ...order,
-    subtotal,
-    discount,
-    taxAmount,
-    packagingFee: packaging,
-    total,
-    status: "SETTLED",
-    payMethod,
-    settledAt: new Date().toISOString(),
-    updatedAt: Date.now(),
-  };
-  await setDoc(ref, stripUndefined(updated));
-  return updated;
 }
 
 /**

@@ -72,16 +72,34 @@
       "namedRegex": "^/api/menu(?:/)?$"
     },
     {
+      "page": "/api/notes",
+      "regex": "^/api/notes(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/notes(?:/)?$"
+    },
+    {
       "page": "/api/orders",
       "regex": "^/api/orders(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/orders(?:/)?$"
     },
     {
+      "page": "/api/pending-payment",
+      "regex": "^/api/pending\\-payment(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/pending\\-payment(?:/)?$"
+    },
+    {
       "page": "/api/reports/day-end",
       "regex": "^/api/reports/day\\-end(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/api/reports/day\\-end(?:/)?$"
+    },
+    {
+      "page": "/api/salary",
+      "regex": "^/api/salary(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/salary(?:/)?$"
     },
     {
       "page": "/api/settings",
@@ -138,6 +156,18 @@
       "namedRegex": "^/menu(?:/)?$"
     },
     {
+      "page": "/notes",
+      "regex": "^/notes(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/notes(?:/)?$"
+    },
+    {
+      "page": "/pending-payment",
+      "regex": "^/pending\\-payment(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/pending\\-payment(?:/)?$"
+    },
+    {
       "page": "/pos",
       "regex": "^/pos(?:/)?$",
       "routeKeys": {},
@@ -148,6 +178,12 @@
       "regex": "^/reports(?:/)?$",
       "routeKeys": {},
       "namedRegex": "^/reports(?:/)?$"
+    },
+    {
+      "page": "/salary",
+      "regex": "^/salary(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/salary(?:/)?$"
     },
     {
       "page": "/settings",
