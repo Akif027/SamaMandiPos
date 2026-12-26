@@ -6,8 +6,9 @@ import {
   subscribeSettledOrders,
   type CloudOrder,
 } from "@/lib/cloud/pos";
-import { counterBillHtml, printHtml } from "@/lib/print";
+import { counterBillHtmlWithQr, printHtml } from "@/lib/print";
 import { buildBillTicket } from "@/lib/escpos";
+import { paymentQrRaster } from "@/lib/paymentQr";
 import {
   loadBillPrintedSeen,
   markBillPrinted,
@@ -67,7 +68,7 @@ export function CloudBillAutoPrint() {
             continue;
           }
 
-          const html = counterBillHtml({
+          const html = await counterBillHtmlWithQr({
             outlet: outletRef.current,
             orderNumber: order.orderNumber,
             tokenNumber: order.tokenNumber,
@@ -115,6 +116,7 @@ export function CloudBillAutoPrint() {
               packagingFee: order.packagingFee,
               total: order.total,
               payMethod: order.payMethod || undefined,
+              qrRaster: await paymentQrRaster(),
             })
           );
           markBillPrinted(order.id);

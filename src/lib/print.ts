@@ -229,6 +229,13 @@ ${receiptCss()}
 </body></html>`;
 }
 
+export async function counterBillHtmlWithQr(
+  input: Parameters<typeof counterBillHtml>[0]
+) {
+  const { billHtmlWithPaymentQr } = await import("./paymentQr");
+  return billHtmlWithPaymentQr(counterBillHtml(input));
+}
+
 function receiptCss() {
   return `<style>
   @page { margin: 0; size: 80mm auto; }
@@ -254,6 +261,8 @@ function receiptCss() {
   .item span:last-child { white-space: nowrap; text-align: right; }
   .total { font-size: 14px; font-weight: 700; margin-top: 4px; }
   .thanks { margin-top: 12px; font-size: 11px; }
+  .qr { margin-top: 10px; }
+  .qr img { width: 52mm; height: auto; }
 </style>`;
 }
 

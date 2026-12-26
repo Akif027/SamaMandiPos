@@ -132,6 +132,7 @@ export function buildBillTicket(input: {
   packagingFee: number;
   total: number;
   payMethod?: string;
+  qrRaster?: Uint8Array | null;
 }): Uint8Array {
   const outlet = input.outlet || { name: "Sama Mandi" };
   const now = new Date();
@@ -184,7 +185,11 @@ export function buildBillTicket(input: {
     parts.push(line(`Packaging   ${money(input.packagingFee)}`));
   }
   parts.push(BOLD_ON, line(`TOTAL       ${money(input.total)}`), BOLD_OFF);
-  parts.push(rule(), ALIGN_CENTER, line("Thank you"), FEED, CUT);
+  parts.push(rule(), ALIGN_CENTER, line("Thank you"));
+  if (input.qrRaster?.length) {
+    parts.push(bytes(LF), ALIGN_CENTER, input.qrRaster, bytes(LF));
+  }
+  parts.push(FEED, CUT);
   return bytes(...parts);
 }
 

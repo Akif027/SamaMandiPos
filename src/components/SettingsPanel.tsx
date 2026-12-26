@@ -12,6 +12,7 @@ import { buildKitchenTicket } from "@/lib/escpos";
 import { StaffAccessPanel } from "@/components/StaffAccessPanel";
 import { FirebaseSyncPanel } from "@/components/FirebaseSyncPanel";
 import { UpdatePanel } from "@/components/UpdatePanel";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import { loadBusyTableIds, syncCloudFloor } from "@/lib/cloud/pos";
 import { Pencil, Trash2 } from "lucide-react";
@@ -327,6 +328,14 @@ export function SettingsPanel() {
       )}
 
       <FirebaseSyncPanel />
+
+      <div className="card-surface flex flex-wrap items-center justify-between gap-3 p-4">
+        <div>
+          <h2 className="font-bold">Theme</h2>
+          <p className="text-sm text-[var(--muted)]">Light mode or dark mode for this PC.</p>
+        </div>
+        <ThemeToggle />
+      </div>
 
       <UpdatePanel />
 

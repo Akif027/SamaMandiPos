@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Delete, Phone } from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 
 export default function LoginPage() {
@@ -59,7 +60,10 @@ export default function LoginPage() {
   const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0", "OK"];
 
   return (
-    <div className="flex min-h-full items-center justify-center bg-[linear-gradient(160deg,#ecf7f4_0%,#f7f3ea_55%,#fff_100%)] p-4">
+    <div className="relative flex min-h-full items-center justify-center bg-[linear-gradient(160deg,#ecf7f4_0%,#f7f3ea_55%,#fff_100%)] p-4">
+      <div className="absolute right-4 top-4">
+        <ThemeToggle />
+      </div>
       <div className="card-surface w-full max-w-md overflow-hidden shadow-sm">
         <div className="border-b border-[var(--line)] bg-white px-6 py-5 text-center">
           <h1>

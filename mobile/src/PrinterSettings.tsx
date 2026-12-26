@@ -8,6 +8,7 @@ import {
   type MobilePrinterSettings,
   type PrinterLink,
 } from "./lib/printerSettings";
+import { applyTheme, readTheme } from "./theme";
 
 function RoleEditor({
   title,
@@ -162,6 +163,7 @@ export function PrinterSettings({ onBack }: { onBack: () => void }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const native = Capacitor.isNativePlatform();
+  const [theme, setTheme] = useState(() => readTheme());
 
   async function refreshBt() {
     setBtError("");
@@ -227,7 +229,17 @@ export function PrinterSettings({ onBack }: { onBack: () => void }) {
           ← Back
         </button>
         <strong>Printers</strong>
-        <span className="muted">ESC/POS</span>
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => {
+            const next = theme === "dark" ? "light" : "dark";
+            applyTheme(next);
+            setTheme(next);
+          }}
+        >
+          {theme === "dark" ? "Light" : "Dark"}
+        </button>
       </header>
 
       <div className="printer-page">

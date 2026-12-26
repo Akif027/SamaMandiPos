@@ -537,10 +537,18 @@ export async function syncCloudFloor(
   }>
 ) {
   const db = dbOrThrow();
-  const [cloudAreas, cloudTables] = await Promise.all([
+  const [cloudAreas, cloudTables, cloudOrders] = await Promise.all([
     getDocs(oCol(db, "areas")),
     getDocs(oCol(db, "tables")),
+    getDocs(oCol(db, "orders")),
   ]);
+  const busyTableIds = new Set<string>();
+  for (const d of cloudOrders.docs) {
+    const order = d.data();
+    if (order.tableId && OPEN_STATUSES.includes(String(order.status || ""))) {
+      busyTableIds.add(String(order.tableId));
+    }
+  }
   const areaIds = new Set(areas.map((a) => a.id));
   const tableIds = new Set(areas.flatMap((a) => a.tables.map((t) => t.id)));
   const known = new Set(cloudTables.docs.map((d) => d.id));
@@ -571,7 +579,10 @@ export async function syncCloudFloor(
     if (!areaIds.has(d.id)) batch.set(d.ref, { active: false }, { merge: true });
   }
   for (const d of cloudTables.docs) {
-    if (!tableIds.has(d.id)) batch.set(d.ref, { active: false }, { merge: true });
+    // A table with an unpaid bill stays on the floor so the order can still be settled.
+    if (!tableIds.has(d.id) && !busyTableIds.has(d.id)) {
+      batch.set(d.ref, { active: false }, { merge: true });
+    }
   }
   await batch.commit();
 }
@@ -699,18 +710,77 @@ export function subscribeKitchenOrders(
   const db = getFirebaseDb();
   if (!db) return null;
 
-  return watchCollection(
+  let orders: CloudOrder[] = [];
+  let tables = new Map<string, { active: boolean; areaId: string }>();
+  let areas = new Map<string, { active: boolean }>();
+  let ordersReady = false;
+  let tablesReady = false;
+  let areasReady = false;
+  let fromServer = false;
+
+  const emit = () => {
+    if (!ordersReady || !tablesReady || !areasReady) return;
+    const live = orders
+      .filter((order) => {
+        if (!["KOT_SENT", "READY"].includes(order.status)) return false;
+        if (order.type !== "DINE_IN") return true;
+        if (!order.tableId) return false;
+        const table = tables.get(order.tableId);
+        if (!table || !table.active) return false;
+        const area = areas.get(table.areaId);
+        return !area || area.active;
+      })
+      .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+    onData(live, { fromServer });
+  };
+
+  const unsubOrders = watchCollection(
     db,
     "orders",
     (snap) => {
-      const orders = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }))
-        .filter((o) => ["KOT_SENT", "READY"].includes(o.status))
-        .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
-      onData(orders, { fromServer: !snap.metadata.fromCache });
+      orders = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }));
+      ordersReady = true;
+      fromServer = !snap.metadata.fromCache;
+      emit();
     },
     (err) => onError?.(err)
   );
+  const unsubTables = watchCollection(
+    db,
+    "tables",
+    (snap) => {
+      tables = new Map(
+        snap.docs.map((d) => [
+          d.id,
+          {
+            active: d.data().active !== false,
+            areaId: String(d.data().areaId || ""),
+          },
+        ])
+      );
+      tablesReady = true;
+      emit();
+    },
+    (err) => onError?.(err)
+  );
+  const unsubAreas = watchCollection(
+    db,
+    "areas",
+    (snap) => {
+      areas = new Map(
+        snap.docs.map((d) => [d.id, { active: d.data().active !== false }])
+      );
+      areasReady = true;
+      emit();
+    },
+    (err) => onError?.(err)
+  );
+
+  return () => {
+    unsubOrders();
+    unsubTables();
+    unsubAreas();
+  };
 }
 
 /** Live settled bills — used by desktop to auto-print when phone pays */
@@ -1020,21 +1090,27 @@ export async function deleteCloudBill(orderId: string, deletedBy: string) {
 export async function markCloudItemReady(orderId: string, itemId?: string) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);
-  const snap = await getDoc(ref);
-  if (!snap.exists()) throw new Error("Order not found");
-  const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
-  const items = (order.items || []).map((item) =>
-    !itemId || item.id === itemId ? { ...item, ready: true } : item
-  );
-  const allReady = items.every((i) => i.ready);
-  const updated = {
-    ...order,
-    items,
-    status: allReady ? "READY" : order.status,
-    updatedAt: Date.now(),
-  };
-  await setDoc(ref, stripUndefined(updated));
-  return updated;
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Order not found");
+    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
+    if (["SETTLED", "CANCELLED", "DELETED"].includes(order.status)) {
+      throw new Error("This bill is already closed");
+    }
+    const items = (order.items || []).map((item) =>
+      !itemId || item.id === itemId ? { ...item, ready: true } : item
+    );
+    const kitchenItems = items.filter((item) => item.kotSent !== false && item.printKitchen !== false);
+    const allReady = (kitchenItems.length ? kitchenItems : items).every((item) => item.ready);
+    const updated = {
+      ...order,
+      items,
+      status: allReady ? "READY" : order.status === "READY" ? "KOT_SENT" : order.status,
+      updatedAt: Date.now(),
+    };
+    tx.set(ref, stripUndefined(updated));
+    return updated;
+  });
 }
 
 export async function cloudOutletReady() {

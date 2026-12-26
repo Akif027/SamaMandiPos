@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCurrency } from "@/lib/utils";
 import {
-  counterBillHtml,
+  counterBillHtmlWithQr,
   kitchenTicketHtml,
   printHtml,
 } from "@/lib/print";
@@ -21,6 +21,7 @@ import { SourceTag } from "@/components/SourceTag";
 import { needsKitchenPrint } from "@/lib/kitchenPrint";
 import { markBillPrinted, markKotItemsPrinted } from "@/lib/kotPrintSeen";
 import { buildBillTicket, buildKitchenTicket } from "@/lib/escpos";
+import { paymentQrRaster } from "@/lib/paymentQr";
 import {
   Plus,
   Minus,
@@ -587,7 +588,7 @@ export function PosTerminal() {
     if (useCloud && !printers.enabled) return;
     // Remember this before the printer finishes, so auto-print does not print it again
     if (order.id) markBillPrinted(order.id);
-    const html = counterBillHtml({
+    const html = await counterBillHtmlWithQr({
       outlet,
       orderNumber: order.orderNumber,
       tokenNumber: order.tokenNumber,
@@ -634,6 +635,7 @@ export function PosTerminal() {
         packagingFee: order.packagingFee,
         total: order.total,
         payMethod,
+        qrRaster: await paymentQrRaster(),
       })
     );
     if (!result.ok) showToast(result.error || "Bill print failed");

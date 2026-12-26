@@ -10,6 +10,7 @@ import {
   loadPrinterSettings,
   type PrinterLink,
 } from "./printerSettings";
+import { paymentQrRaster } from "./paymentQr";
 
 async function sendToPrinter(link: PrinterLink, data: Uint8Array) {
   if (link.type === "none") {
@@ -96,6 +97,7 @@ export async function printBillFromPhone(input: {
   const data = buildBillTicket({
     outlet: outletFromSettings(),
     ...input,
+    qrRaster: await paymentQrRaster(),
   });
   await sendToPrinter(settings.counter, data);
   return { printed: true as const };
@@ -138,6 +140,7 @@ export async function testPrint(target: "kitchen" | "counter") {
           packagingFee: 0,
           total: 0,
           payMethod: "TEST",
+          qrRaster: await paymentQrRaster(),
         });
   await sendToPrinter(link, data);
 }

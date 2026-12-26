@@ -29,6 +29,7 @@ import {
 } from "./lib/printService";
 import { loadPrinterSettings, printerLabel } from "./lib/printerSettings";
 import { PrinterSettings } from "./PrinterSettings";
+import { applyTheme, readTheme, type ThemeName } from "./theme";
 import { getSource } from "./lib/sources";
 import "./App.css";
 
@@ -140,6 +141,7 @@ export default function App() {
   const [floorSyncAt, setFloorSyncAt] = useState<number | null>(null);
   const [takeaways, setTakeaways] = useState<CloudOrder[]>([]);
   const [lastAdded, setLastAdded] = useState("");
+  const [theme, setTheme] = useState<ThemeName>(() => readTheme());
   const cartLinesRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(false);
 
@@ -854,6 +856,17 @@ export default function App() {
   if (!session || screen.name === "login") {
     return (
       <div className="shell login-shell">
+        <button
+          type="button"
+          className="ghost theme-float"
+          onClick={() => {
+            const next = theme === "dark" ? "light" : "dark";
+            applyTheme(next);
+            setTheme(next);
+          }}
+        >
+          {theme === "dark" ? "Light" : "Dark"}
+        </button>
         <div className="login-card">
           <div className="login-hero">
             <h1>
@@ -928,6 +941,17 @@ export default function App() {
             </span>
           </div>
           <div className="topbar-actions">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                const next = theme === "dark" ? "light" : "dark";
+                applyTheme(next);
+                setTheme(next);
+              }}
+            >
+              {theme === "dark" ? "Light" : "Dark"}
+            </button>
             <button
               type="button"
               className="ghost"
@@ -1049,7 +1073,17 @@ export default function App() {
           ← Floor
         </button>
         <strong>{title}</strong>
-        <span className="muted">{session.name}</span>
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => {
+            const next = theme === "dark" ? "light" : "dark";
+            applyTheme(next);
+            setTheme(next);
+          }}
+        >
+          {theme === "dark" ? "Light" : "Dark"}
+        </button>
       </header>
 
       {message && <div className="banner ok">{message}</div>}

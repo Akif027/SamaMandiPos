@@ -34,6 +34,14 @@ export async function GET(req: Request) {
           ? { status: { in: ["OPEN", "KOT_SENT", "READY", "BILLED"] } }
           : {}),
       cancelledAt: null,
+      ...(kitchen === "1"
+        ? {
+            OR: [
+              { type: "TAKEAWAY" },
+              { table: { active: true, area: { active: true } } },
+            ],
+          }
+        : {}),
     },
     orderBy: { createdAt: "desc" },
     take: type === "TAKEAWAY" ? 50 : 100,
@@ -289,6 +297,10 @@ export async function POST(req: Request) {
 
   if (action === "markReady") {
     const { orderId, itemId } = body as { orderId: string; itemId?: string };
+    const current = await prisma.order.findUnique({ where: { id: orderId } });
+    if (!current || ["SETTLED", "CANCELLED"].includes(current.status)) {
+      return NextResponse.json({ error: "This bill is already closed" }, { status: 400 });
+    }
     if (itemId) {
       await prisma.orderItem.update({ where: { id: itemId }, data: { ready: true } });
     }

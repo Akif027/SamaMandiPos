@@ -9,8 +9,16 @@
     <meta name="theme-color" content="#0F766E" />
     <link rel="icon" type="image/png" href="icon.png" />
     <title>Sama Mandi POS</title>
-    <script type="module" crossorigin src="./assets/index-DroT79gf.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BPVlPYei.css">
+    <script>
+      try {
+        var t = localStorage.getItem("sama_theme");
+        document.documentElement.dataset.theme = t === "dark" ? "dark" : "light";
+      } catch (e) {
+        document.documentElement.dataset.theme = "light";
+      }
+    </script>
+    <script type="module" crossorigin src="./assets/index-LafmmwuG.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CKGhzjJU.css">
   </head>
   <body>
     <div id="root"></div>

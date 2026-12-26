@@ -34,6 +34,10 @@
     "id": 35434,
     "files": []
   },
+  "lib\\print.ts -> ./paymentQr": {
+    "id": 39360,
+    "files": []
+  },
   "lib\\salesPdf.ts -> jspdf": {
     "id": 18831,
     "files": [

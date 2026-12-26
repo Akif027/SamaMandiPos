@@ -21,6 +21,7 @@ import { CloudBillAutoPrint } from "@/components/CloudBillAutoPrint";
 import { PrintToastHost } from "@/components/PrintToastHost";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { BrandLogo } from "@/components/BrandLogo";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 const icons = {
   "/pos": LayoutGrid,
@@ -89,6 +90,7 @@ export function AppShell({
           <div className="mb-3 px-2 text-xs uppercase tracking-wide text-[var(--muted)]">
             {user.role}
           </div>
+          <ThemeToggle className="mb-2 w-full" />
           <button
             onClick={logout}
             className="touch-btn flex w-full items-center gap-2 bg-[#f8faf9] px-3 text-sm text-[var(--danger)]"
@@ -103,8 +105,11 @@ export function AppShell({
         <UpdateBanner />
         <header className="flex items-center justify-between border-b border-[var(--line)] bg-white px-4 py-3 md:hidden">
           <BrandLogo className="w-20" />
-          <div className="text-sm text-[var(--muted)]">
-            {user.name} · {user.role}
+          <div className="flex items-center gap-2">
+            <ThemeToggle />
+            <div className="text-sm text-[var(--muted)]">
+              {user.name} · {user.role}
+            </div>
           </div>
         </header>
         <main

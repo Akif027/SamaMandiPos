@@ -2,11 +2,30 @@
   --brand: #0f766e;
   --brand-dark: #0b5f59;
   --bg: #ecf7f4;
+  --surface: #ffffff;
   --ink: #14201e;
   --muted: #5b6b67;
   --line: #d7e3df;
   --danger: #b91c1c;
   --ok: #0f766e;
+  --soft: #e8f3f1;
+  --soft-2: #f8faf9;
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  --brand: #0f766e;
+  --brand-dark: #5eead4;
+  --bg: #101614;
+  --surface: #1a2420;
+  --ink: #e8efec;
+  --muted: #9aaba3;
+  --line: #31403a;
+  --danger: #f87171;
+  --ok: #2dd4bf;
+  --soft: #1a332e;
+  --soft-2: #22302b;
+  color-scheme: dark;
 }
 
 * {
@@ -27,6 +46,10 @@ body {
   background: linear-gradient(160deg, #ecf7f4, #f7f3ea 55%, #fff);
 }
 
+html[data-theme="dark"] body {
+  background: var(--bg);
+}
+
 button,
 input {
   font: inherit;
@@ -45,15 +68,22 @@ input {
 }
 
 .login-shell {
+  position: relative;
   align-items: center;
   justify-content: center;
   padding: 20px;
 }
 
+.theme-float {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+}
+
 .login-card {
   width: 100%;
   max-width: 420px;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 18px;
   overflow: hidden;
@@ -102,7 +132,7 @@ input {
   border-radius: 12px;
   border: 1px solid var(--line);
   padding: 0 12px;
-  background: #fff;
+  background: var(--surface);
 }
 
 .login-body button,
@@ -130,10 +160,15 @@ input {
 }
 
 .hint.warn {
-  color: #92400e;
-  background: #fff7ed;
+  color: #fbbf24;
+  background: #3a2e16;
   padding: 10px 12px;
   border-radius: 12px;
+}
+
+html:not([data-theme="dark"]) .hint.warn {
+  color: #92400e;
+  background: #fff7ed;
 }
 
 .err,
@@ -145,12 +180,17 @@ input {
 
 .err,
 .banner.bad {
-  background: #fef2f2;
+  background: #3f1d1d;
   color: var(--danger);
 }
 
+html:not([data-theme="dark"]) .err,
+html:not([data-theme="dark"]) .banner.bad {
+  background: #fef2f2;
+}
+
 .banner.ok {
-  background: #e8f3f1;
+  background: var(--soft);
   color: var(--brand-dark);
   margin: 0 12px;
 }
@@ -161,7 +201,7 @@ input {
   justify-content: space-between;
   gap: 10px;
   padding: 12px 14px;
-  background: rgba(255, 255, 255, 0.92);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
   border-bottom: 1px solid var(--line);
   position: sticky;
   top: 0;
@@ -175,6 +215,8 @@ input {
 
 .topbar-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -186,7 +228,7 @@ input {
 
 .ghost {
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--surface);
   color: var(--ink);
   border-radius: 12px;
   padding: 8px 12px;
@@ -214,7 +256,7 @@ input {
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 16px 12px;
-  background: #fff;
+  background: var(--surface);
   display: grid;
   gap: 6px;
   text-align: left;
@@ -269,7 +311,7 @@ input {
   border-radius: 12px;
   border: 1px solid var(--line);
   padding: 0 14px;
-  background: #fff;
+  background: var(--surface);
 }
 
 .cats {
@@ -282,7 +324,7 @@ input {
 .cats button {
   flex: 0 0 auto;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--surface);
   border-radius: 999px;
   padding: 8px 14px;
   font-weight: 650;
@@ -301,7 +343,7 @@ input {
 }
 
 .item-card {
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
   overflow: hidden;
@@ -344,7 +386,7 @@ input {
 
 .variants button {
   border: 1px dashed var(--line);
-  background: #f8faf9;
+  background: var(--soft-2);
   border-radius: 10px;
   padding: 6px 8px;
   font-size: 0.78rem;
@@ -352,7 +394,7 @@ input {
 }
 
 .cart-pane {
-  background: #fff;
+  background: var(--surface);
   border-top: 1px solid var(--line);
   padding: 10px 14px calc(12px + env(safe-area-inset-bottom));
   display: flex;
@@ -422,7 +464,7 @@ input {
   gap: 8px;
   align-items: center;
   padding: 8px 0;
-  border-bottom: 1px solid #eef3f1;
+  border-bottom: 1px solid var(--line);
 }
 
 .lines li div {
@@ -448,7 +490,7 @@ input {
   border-radius: 12px;
   border: 1px solid var(--line);
   padding: 0 12px;
-  background: #fff;
+  background: var(--surface);
   text-align: right;
 }
 
@@ -509,7 +551,17 @@ input {
 }
 
 .hint.warn-inline {
+  color: #fbbf24;
+}
+
+html:not([data-theme="dark"]) .hint.warn-inline {
   color: #92400e;
+}
+
+input,
+select,
+textarea {
+  color: var(--ink);
 }
 
 .printer-page {
@@ -519,7 +571,7 @@ input {
 }
 
 .printer-card {
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 14px;
@@ -540,7 +592,7 @@ input {
 
 .mode-row button {
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--surface);
   border-radius: 12px;
   padding: 10px 8px;
   font-weight: 700;
@@ -570,7 +622,7 @@ input {
   border-radius: 12px;
   border: 1px solid var(--line);
   padding: 0 12px;
-  background: #fff;
+  background: var(--surface);
 }
 
 @media (min-width: 900px) {
