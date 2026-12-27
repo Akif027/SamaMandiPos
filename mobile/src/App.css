@@ -208,7 +208,7 @@ html:not([data-theme="dark"]) .banner.bad {
   z-index: 5;
 }
 
-.topbar > div {
+.topbar > div:not(.topbar-actions) {
   display: grid;
   gap: 2px;
 }
@@ -218,6 +218,39 @@ html:not([data-theme="dark"]) .banner.bad {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.floor-top {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  padding: 12px 14px 10px;
+}
+
+.floor-title strong {
+  font-size: 1.15rem;
+}
+
+.floor-top .topbar-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.floor-top .topbar-actions .ghost {
+  padding: 9px 4px;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.floor-top .takeaway-btn {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.floor-top .logout-btn {
+  color: var(--danger);
 }
 
 .muted {

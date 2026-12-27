@@ -930,8 +930,8 @@ export default function App() {
   if (screen.name === "floor") {
     return (
       <div className="shell">
-        <header className="topbar">
-          <div>
+        <header className="topbar floor-top">
+          <div className="floor-title">
             <strong>Sama Mandi</strong>
             <span className="muted">
               {session.name} · {session.role}
@@ -961,7 +961,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              className="ghost"
+              className="ghost takeaway-btn"
               onClick={() => {
                 setCart([]);
                 setSearch("");
@@ -976,7 +976,7 @@ export default function App() {
             >
               Takeaway
             </button>
-            <button type="button" className="ghost" onClick={logout}>
+            <button type="button" className="ghost logout-btn" onClick={logout}>
               Logout
             </button>
           </div>
