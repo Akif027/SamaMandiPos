@@ -685,6 +685,10 @@ export default function App() {
 
   async function sendKot() {
     if (!session || !cart.length || busyRef.current) return;
+    if (!billCounter) {
+      setError("Choose which counter this phone is for");
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     setMessage("");
@@ -699,6 +703,7 @@ export default function App() {
         unitPrice: l.unitPrice,
         quantity: l.quantity,
         printKitchen: l.printKitchen,
+        kotStation: billCounter,
       }));
 
       let nextOrder: CloudOrder | null = null;
@@ -724,6 +729,7 @@ export default function App() {
             unitPrice: p.unitPrice,
             quantity: p.quantity,
             printKitchen: p.printKitchen,
+            kotStation: billCounter,
           })),
           screen.name === "takeaway" ? packaging : undefined,
           undefined,
@@ -747,6 +753,7 @@ export default function App() {
             unitPrice: p.unitPrice,
             quantity: p.quantity,
             printKitchen: p.printKitchen,
+            kotStation: billCounter,
           })),
         });
       } else if (screen.name === "takeaway") {
@@ -765,6 +772,7 @@ export default function App() {
             unitPrice: p.unitPrice,
             quantity: p.quantity,
             printKitchen: p.printKitchen,
+            kotStation: billCounter,
           })),
         });
       }
@@ -820,6 +828,7 @@ export default function App() {
                 quantity: p.quantity,
               })),
               notes: nextOrder.notes,
+              counter: billCounter,
             })
           : { printed: false as const, reason: "" };
         printNote = printed.printed
@@ -839,7 +848,9 @@ export default function App() {
       setMessage(
         screen.name === "takeaway"
           ? `Takeaway #${nextOrder.tokenNumber || nextOrder.orderNumber} sent${printNote}`
-          : `KOT sent · Order #${nextOrder.orderNumber}${printNote}`
+          : printNote.startsWith(" · KOT sent")
+            ? `Order #${nextOrder.orderNumber}${printNote}`
+            : `KOT sent · Order #${nextOrder.orderNumber}${printNote}`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not send KOT";
@@ -903,6 +914,7 @@ export default function App() {
       unitPrice: l.unitPrice,
       quantity: l.quantity,
       printKitchen: l.printKitchen,
+      kotStation: billCounter,
     }));
 
     let nextOrder: CloudOrder | null = null;
@@ -1004,6 +1016,7 @@ export default function App() {
             type: live.type,
             items: kitchenPending,
             notes: live.notes,
+            counter: billCounter,
           });
           kotNote = printed.printed
             ? " · kitchen printed"
@@ -1248,7 +1261,10 @@ export default function App() {
             return (
               <p className="hint">
                 Kitchen:{" "}
-                {ps.kitchen.type === "none" ? "Sama Mandi" : printerLabel(ps.kitchen)} · Bill:{" "}
+                {ps.kitchen.type === "none"
+                  ? `${billCounterName(billCounter)} counter`
+                  : printerLabel(ps.kitchen)}{" "}
+                · Bill:{" "}
                 {ps.counter.type === "none"
                   ? `${billCounterName(billCounter)} counter`
                   : printerLabel(ps.counter)}

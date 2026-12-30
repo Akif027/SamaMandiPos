@@ -523,7 +523,7 @@ export function SettingsPanel() {
             <p className="text-[var(--muted)]">
               {PRINT_STATIONS.find((option) => option.id === station)?.help}
               {station !== "ALL" &&
-                " Choose the counter on each phone too, under Printers. Bills settled on this PC itself still print here."}
+                " Choose the counter on each phone too, under Printers. Bills and kitchen tickets made on this PC itself still print here."}
             </p>
           </div>
         )}

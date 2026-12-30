@@ -17,7 +17,7 @@ import {
   saveKotPrintedSeen,
 } from "@/lib/kotPrintSeen";
 import { needsKitchenPrint } from "@/lib/kitchenPrint";
-import { printsKotHere, readPrintStation } from "@/lib/printStation";
+import { printsKotHere, readPrintStation, type PrintStation } from "@/lib/printStation";
 
 function notify(message: string, kind: "ok" | "bad" = "bad") {
   if (typeof window === "undefined") return;
@@ -47,6 +47,7 @@ export function CloudKotAutoPrint() {
   });
   const printerRef = useRef("");
   const enabledRef = useRef(true);
+  const stationRef = useRef<PrintStation>("ALL");
 
   useEffect(() => {
     if (!isFirebaseConfigured()) return;
@@ -65,9 +66,8 @@ export function CloudKotAutoPrint() {
       .then((data) => {
         const s = data.settings;
         if (!s) return false;
-        // The Sama Palace counter leaves kitchen tickets to the Sama Mandi PC
-        enabledRef.current =
-          s["printer.enabled"] !== "0" && printsKotHere(readPrintStation(s["printer.station"]));
+        enabledRef.current = s["printer.enabled"] !== "0";
+        stationRef.current = readPrintStation(s["printer.station"]);
         outletRef.current = {
           name: s["outlet.name"] || "Sama Mandi",
           address: s["outlet.address"] || "",
@@ -110,19 +110,23 @@ export function CloudKotAutoPrint() {
 
           if (!freshIds.length) continue;
 
-          const wanted = (order.items || []).filter((i) =>
+          const pending = (order.items || []).filter((i) =>
             freshIds.includes(`${order.id}:${i.id}`)
           );
+          const wanted = pending.filter(
+            (i) => enabledRef.current && printsKotHere(stationRef.current, i, order)
+          );
+          const elsewhere = pending.filter((i) => !wanted.includes(i));
 
-          if (!enabledRef.current) {
+          if (elsewhere.length) {
             // Another PC prints; remember these so turning printing on later
             // does not print old tickets
             markKotItemsPrinted(
               order.id,
-              wanted.map((i) => i.id)
+              elsewhere.map((i) => i.id)
             );
-            continue;
           }
+          if (!wanted.length) continue;
 
           const wantedIds = wanted.map((i) => i.id);
           let items: typeof wanted;

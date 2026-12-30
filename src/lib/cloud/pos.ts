@@ -33,6 +33,8 @@ export type CloudOrderItem = {
   notes?: string | null;
   kotSent?: boolean;
   kotPrinted?: boolean;
+  /** Counter PC that should print this line's kitchen ticket */
+  kotStation?: string;
   /** False keeps the line on the bill and off the kitchen ticket. */
   printKitchen?: boolean;
   ready?: boolean;
@@ -109,6 +111,7 @@ type NewItem = {
   unitPrice: number;
   quantity: number;
   source?: string | null;
+  kotStation?: string;
   printKitchen?: boolean;
 };
 
@@ -671,6 +674,7 @@ function toLines(rows: NewItem[], sendKot: boolean): CloudOrderItem[] {
       quantity,
       lineTotal: Number((row.unitPrice * quantity).toFixed(2)),
       kotSent: sendKot,
+      ...(sendKot && row.kotStation ? { kotStation: row.kotStation } : {}),
       printKitchen: row.printKitchen !== false,
       ready: false,
     };

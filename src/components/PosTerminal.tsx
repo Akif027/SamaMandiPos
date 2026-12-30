@@ -20,7 +20,7 @@ import {
 import Link from "next/link";
 import { claimCloudKot } from "@/lib/cloud/pos";
 import { subscribeCloudMenu } from "@/lib/cloud/menu";
-import { printsKotHere, readPrintStation } from "@/lib/printStation";
+import { kotStationFor } from "@/lib/printStation";
 import { cloudError } from "@/lib/cloud/core";
 import { LiveTakeaways } from "@/components/LiveTakeaways";
 import { SourceTag } from "@/components/SourceTag";
@@ -187,7 +187,7 @@ export function PosTerminal({
     counter: "",
     kitchen: "",
     enabled: true,
-    kitchenHere: true,
+    kotStation: "",
     stationChosen: true,
   });
   const [outlet, setOutlet] = useState({
@@ -206,7 +206,7 @@ export function PosTerminal({
       counter: s["printer.counter"] || "",
       kitchen: s["printer.kitchen"] || "",
       enabled: s["printer.enabled"] !== "0",
-      kitchenHere: printsKotHere(readPrintStation(s["printer.station"])),
+      kotStation: kotStationFor(s),
       stationChosen: !!s["printer.station"],
     });
     setOutlet({
@@ -714,7 +714,7 @@ export function PosTerminal({
       );
     }
     if (!items.length) return;
-    if (useCloud && (!printers.enabled || !printers.kitchenHere)) {
+    if (useCloud && !printers.enabled) {
       // The PC with the printer prints this from Firebase. Give it a moment to
       // see the KOT, since a bill paid straight away leaves the kitchen list.
       await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -877,6 +877,7 @@ export function PosTerminal({
               name: l.name,
               source: l.source,
               printKitchen: l.printKitchen,
+              kotStation: printers.kotStation,
               variantName: l.variantName,
               unitPrice: l.unitPrice,
               quantity: l.quantity,
@@ -919,6 +920,7 @@ export function PosTerminal({
               name: l.name,
               source: l.source,
               printKitchen: l.printKitchen,
+              kotStation: printers.kotStation,
               variantName: l.variantName,
               unitPrice: l.unitPrice,
               quantity: l.quantity,

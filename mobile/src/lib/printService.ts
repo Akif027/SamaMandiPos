@@ -58,10 +58,12 @@ export async function printKitchenFromPhone(input: {
     source?: string | null;
   }>;
   notes?: string | null;
+  /** Counter PC that prints the ticket when this phone has no printer of its own */
+  counter?: string;
 }) {
   const settings = loadPrinterSettings();
   if (settings.kitchen.type === "none") {
-    return { printed: false as const, reason: "KOT sent to Sama Mandi kitchen" };
+    return { printed: false as const, reason: `KOT sent to ${billCounterName(input.counter || loadBillCounter())} counter` };
   }
   const data = buildKitchenTicket({
     outlet: outletFromSettings(),

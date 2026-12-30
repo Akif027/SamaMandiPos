@@ -1,6 +1,6 @@
 import { BILL_COUNTERS, type BillCounter } from "./lib/printerSettings";
 
-/** Choose which counter's printer this phone's bills come out of. */
+/** Choose which counter's printers this phone's bills and kitchen tickets come out of. */
 export function BillCounterPicker({
   value,
   onChange,
@@ -26,8 +26,8 @@ export function BillCounterPicker({
         ))}
       </div>
       <p className="hint">
-        Every bill settled on this phone prints at this counter, whichever table it is for.
-        Kitchen tickets go to the Sama Mandi kitchen.
+        Every bill and kitchen ticket from this phone prints at this counter, whichever table
+        it is for.
         {!value && " You can change this later in Printers."}
       </p>
     </section>

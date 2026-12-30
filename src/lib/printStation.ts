@@ -10,12 +10,12 @@ export const PRINT_STATIONS: Array<{ id: PrintStation; label: string; help: stri
   {
     id: "SAMA_MANDI",
     label: "Sama Mandi counter",
-    help: "Prints bills settled on Sama Mandi phones, and every kitchen ticket from both counters.",
+    help: "Prints bills and kitchen tickets from Sama Mandi phones.",
   },
   {
     id: "SAMA_PALACE",
     label: "Sama Palace counter",
-    help: "Prints bills settled on Sama Palace phones only. Kitchen tickets go to the Sama Mandi counter PC.",
+    help: "Prints bills and kitchen tickets from Sama Palace phones.",
   },
   {
     id: "ALL",
@@ -27,6 +27,12 @@ export const PRINT_STATIONS: Array<{ id: PrintStation; label: string; help: stri
 export function readPrintStation(value?: string | null): PrintStation {
   if (value === OWN_SOURCE_ID || value === PALACE_FLOOR) return value;
   return "ALL";
+}
+
+/** Counter to put on kitchen tickets made on this PC, so only this PC prints them. */
+export function kotStationFor(settings: Record<string, string>) {
+  const station = readPrintStation(settings["printer.station"]);
+  return settings["printer.enabled"] === "0" || station === "ALL" ? "" : station;
 }
 
 /**
@@ -44,7 +50,18 @@ export function printsBillHere(
   return station === target;
 }
 
-/** Every kitchen ticket goes to the Sama Mandi kitchen, whichever table ordered. */
-export function printsKotHere(station: PrintStation) {
-  return station !== PALACE_FLOOR;
+/**
+ * A kitchen ticket prints at the counter of the device that sent it. Tickets
+ * with no counter (older APK, or a PC without a printer) follow their table.
+ */
+export function printsKotHere(
+  station: PrintStation,
+  item: { kotStation?: string | null },
+  order: { floor?: string | null }
+) {
+  if (station === "ALL") return true;
+  const chosen = readPrintStation(item.kotStation);
+  const target =
+    chosen !== "ALL" ? chosen : order.floor === PALACE_FLOOR ? PALACE_FLOOR : OWN_SOURCE_ID;
+  return station === target;
 }

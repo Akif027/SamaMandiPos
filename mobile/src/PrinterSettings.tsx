@@ -257,8 +257,8 @@ export function PrinterSettings({
           <section className="printer-card">
             <h3>Sama Palace counter</h3>
             <p className="hint">
-              Your login is for Sama Palace, so your bills print at the Sama Palace counter.
-              Kitchen tickets go to the Sama Mandi kitchen.
+              Your login is for Sama Palace, so your bills and kitchen tickets print at the Sama
+              Palace counter.
             </p>
           </section>
         ) : (
@@ -267,7 +267,7 @@ export function PrinterSettings({
             onChange={(counter) => {
               saveBillCounter(counter);
               setBillCounter(counter);
-              setMessage(`Bills from this phone now print at the ${billCounterName(counter)} counter`);
+              setMessage(`Bills and kitchen tickets from this phone now print at the ${billCounterName(counter)} counter`);
             }}
           />
         )}

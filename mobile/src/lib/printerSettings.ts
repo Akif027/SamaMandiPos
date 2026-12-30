@@ -51,7 +51,7 @@ export function printerLabel(link: PrinterLink): string {
   return "Not set";
 }
 
-/** The counter PC that prints bills settled on this phone. */
+/** The counter PC that prints bills and kitchen tickets from this phone. */
 export type BillCounter = "SAMA_MANDI" | "SAMA_PALACE";
 
 export const BILL_COUNTERS: Array<{ id: BillCounter; name: string }> = [
