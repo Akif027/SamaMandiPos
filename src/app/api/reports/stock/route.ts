@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
-import { canViewInventory } from "@/lib/roles";
+import { canViewReports } from "@/lib/roles";
 import { fromDateKey, isDateKey, toDateKey } from "@/lib/dates";
 import { loadStockLedger } from "@/lib/inventory";
 import { roundQty, stockKind } from "@/lib/stockLedger";
 
 export async function GET(req: Request) {
   const session = await getSession();
-  if (!session || !canViewInventory(session.role)) {
+  if (!session || !canViewReports(session.role)) {
     return NextResponse.json({ error: "Not allowed" }, { status: 403 });
   }
   const params = new URL(req.url).searchParams;

@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { getSession, canManage } from "@/lib/auth";
-import { canViewReports } from "@/lib/roles";
-import { buildDayReport, type DaySummary } from "@/lib/dayReport";
+import { getSession } from "@/lib/auth";
+import { canViewPalaceReports, canViewReports } from "@/lib/roles";
+import { buildDayReport, palaceOnlyReport, type DaySummary } from "@/lib/dayReport";
 import { todayBusinessDate } from "@/lib/utils";
 
 async function localReport(businessDate: string) {
@@ -25,12 +25,16 @@ function readBusinessDate(value: string | null) {
 
 export async function GET(req: Request) {
   const session = await getSession();
-  if (!session || !canViewReports(session.role)) {
+  if (!session || !canViewPalaceReports(session.role)) {
     return NextResponse.json({ error: "Not allowed" }, { status: 403 });
   }
   const businessDate = readBusinessDate(new URL(req.url).searchParams.get("date"));
   if (!businessDate) {
     return NextResponse.json({ error: "Choose a date up to today" }, { status: 400 });
+  }
+  if (!canViewReports(session.role)) {
+    const report = palaceOnlyReport(await localReport(businessDate));
+    return NextResponse.json({ businessDate, ...report, closed: null });
   }
   const [report, closed] = await Promise.all([
     localReport(businessDate),
@@ -41,7 +45,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const session = await getSession();
-  if (!session || !canManage(session.role)) {
+  if (!session || !canViewReports(session.role)) {
     return NextResponse.json({ error: "Not allowed" }, { status: 403 });
   }
 

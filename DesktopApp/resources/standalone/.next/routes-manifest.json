@@ -60,6 +60,12 @@
       "namedRegex": "^/api/auth/me(?:/)?$"
     },
     {
+      "page": "/api/bills",
+      "regex": "^/api/bills(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/bills(?:/)?$"
+    },
+    {
       "page": "/api/inventory",
       "regex": "^/api/inventory(?:/)?$",
       "routeKeys": {},

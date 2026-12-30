@@ -19,6 +19,7 @@ import {
   type CloudOrder,
 } from "@/lib/cloud/pos";
 import { SourceTag } from "@/components/SourceTag";
+import { ReprintBills } from "@/components/ReprintBills";
 import { needsKitchenPrint } from "@/lib/kitchenPrint";
 import { markBillPrinted, markKotItemsPrinted } from "@/lib/kotPrintSeen";
 import { buildBillTicket, buildKitchenTicket } from "@/lib/escpos";
@@ -128,7 +129,13 @@ function linesFromOrderItems(items: OrderItemRow[]): CartLine[] {
 }
 
 /** `floor` picks which tables to show: our own, or the ones inside Sama Palace. */
-export function PosTerminal({ floor = OWN_SOURCE_ID }: { floor?: string }) {
+export function PosTerminal({
+  floor = OWN_SOURCE_ID,
+  canReprint = false,
+}: {
+  floor?: string;
+  canReprint?: boolean;
+}) {
   const palace = isPalaceFloor(floor);
   const [screen, setScreen] = useState<Screen>("tables");
   const [mode, setMode] = useState<"DINE_IN" | "TAKEAWAY">("DINE_IN");
@@ -1110,15 +1117,18 @@ export function PosTerminal({ floor = OWN_SOURCE_ID }: { floor?: string }) {
               <p className="mt-1 text-sm text-[var(--danger)]">{syncError}</p>
             )}
           </div>
-          {!palace && (
+          {(!palace || canReprint) && (
             <div className="flex flex-wrap gap-2">
-              <button
-                onClick={openTakeaway}
-                className="touch-btn flex items-center gap-2 bg-[var(--accent)] px-5 text-white"
-              >
-                <ShoppingBag size={18} />
-                Takeaway
-              </button>
+              {canReprint && <ReprintBills palace={palace} />}
+              {!palace && (
+                <button
+                  onClick={openTakeaway}
+                  className="touch-btn flex items-center gap-2 bg-[var(--accent)] px-5 text-white"
+                >
+                  <ShoppingBag size={18} />
+                  Takeaway
+                </button>
+              )}
             </div>
           )}
         </div>

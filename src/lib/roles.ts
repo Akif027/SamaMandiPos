@@ -23,11 +23,26 @@ export function canViewInventory(role: string) {
   return role === "OWNER" || role === "MANAGER";
 }
 
+/** Full reports: all sales, income, stock and closing the day. */
 export function canViewReports(role: string) {
+  return role === "OWNER";
+}
+
+/** Managers see only the Sama Palace part of the reports. */
+export function canViewPalaceReports(role: string) {
+  return role === "OWNER" || role === "MANAGER";
+}
+
+/** Printing a settled bill again from the tables screen. */
+export function canReprintBills(role: string) {
   return role === "OWNER" || role === "MANAGER" || role === "CASHIER";
 }
 
 export function canTrackPay(role: string) {
+  return role === "OWNER";
+}
+
+export function canUseNotes(role: string) {
   return role === "OWNER" || role === "MANAGER";
 }
 
@@ -46,10 +61,10 @@ export function navForRole(role: string) {
     { href: "/menu", label: "Menu", show: canEditMenu(role) },
     { href: "/kitchen", label: "Kitchen", show: canUseKitchen(role) },
     { href: "/inventory", label: "Inventory", show: canViewInventory(role) },
-    { href: "/reports", label: "Reports", show: canViewReports(role) },
+    { href: "/reports", label: "Reports", show: canViewPalaceReports(role) },
     { href: "/salary", label: "Salary", show: canTrackPay(role) },
     { href: "/pending-payment", label: "Pending Payment", show: canTrackPay(role) },
-    { href: "/notes", label: "Notes", show: canTrackPay(role) },
+    { href: "/notes", label: "Notes", show: canUseNotes(role) },
     { href: "/settings", label: "Settings", show: canManage(role) },
   ].filter((item) => item.show);
 }

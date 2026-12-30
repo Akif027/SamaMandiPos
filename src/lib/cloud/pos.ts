@@ -4,6 +4,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   enableNetwork,
   getDocs,
   getDocsFromServer,
@@ -405,6 +406,12 @@ export async function loadCloudSettledOrders(from: string, to: string): Promise<
   return snap.docs
     .map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }))
     .filter((o) => o.status === "SETTLED");
+}
+
+export async function loadCloudSettledOrder(orderId: string): Promise<CloudOrder | null> {
+  const snap = await getDocFromServer(oDoc(dbOrThrow(), "orders", orderId));
+  if (!snap.exists() || snap.data().status !== "SETTLED") return null;
+  return { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
 }
 
 export async function loadCloudMenu(): Promise<CloudCategory[]> {

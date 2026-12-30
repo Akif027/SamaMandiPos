@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
-import { canTrackPay } from "@/lib/roles";
+import { canUseNotes } from "@/lib/roles";
 
 async function requireNotesAccess() {
   const session = await getSession();
-  if (!session || !canTrackPay(session.role)) return null;
+  if (!session || !canUseNotes(session.role)) return null;
   return session;
 }
 

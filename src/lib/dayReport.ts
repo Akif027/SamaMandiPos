@@ -305,3 +305,25 @@ export function buildDayReport(
     palace: { due: palaceDue / 100, bills: palaceBills },
   };
 }
+
+/** Only what concerns Sama Palace: its items sold and the bills on its tables. */
+export function palaceOnlyReport(report: ReturnType<typeof buildDayReport>) {
+  const sources = report.sources.filter((s) => s.id === PALACE_FLOOR);
+  return {
+    summary: {
+      totalSales: 0,
+      orderCount: report.palace.bills.length,
+      cash: 0,
+      upi: 0,
+      card: 0,
+      palaceDue: report.palace.due,
+      discount: 0,
+      cancelled: 0,
+      open: 0,
+    } as DaySummary,
+    sources,
+    topItems: (sources[0]?.items || []).slice(0, 10),
+    bills: [] as SettledBill[],
+    palace: report.palace,
+  };
+}

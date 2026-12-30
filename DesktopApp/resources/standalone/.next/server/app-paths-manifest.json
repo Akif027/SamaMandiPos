@@ -4,6 +4,7 @@
   "/api/auth/login/route": "app/api/auth/login/route.js",
   "/api/auth/logout/route": "app/api/auth/logout/route.js",
   "/api/auth/me/route": "app/api/auth/me/route.js",
+  "/api/bills/route": "app/api/bills/route.js",
   "/api/inventory/route": "app/api/inventory/route.js",
   "/api/menu/route": "app/api/menu/route.js",
   "/api/notes/route": "app/api/notes/route.js",

@@ -96,13 +96,12 @@ export function formatMoney(amount: number) {
   })}`;
 }
 
-function padReceiptNo(orderNumber: number) {
-  const year = new Date().getFullYear();
+function padReceiptNo(orderNumber: number, d = new Date()) {
+  const year = d.getFullYear();
   return `INV-${year}-${String(orderNumber).padStart(4, "0")}`;
 }
 
-function nowParts() {
-  const d = new Date();
+function nowParts(d = new Date()) {
   const date = d.toLocaleDateString("en-GB");
   const time = d.toLocaleTimeString("en-GB", {
     hour: "2-digit",
@@ -178,14 +177,17 @@ export function counterBillHtml(input: {
   packagingFee: number;
   total: number;
   payMethod?: string;
+  /** When the bill was paid, for printing it again later */
+  paidAt?: string | null;
 }) {
   const outlet = input.outlet || {
     name: "Sama Mandi",
     address: "",
     contact: "",
   };
-  const { date, time } = nowParts();
-  const receiptNo = padReceiptNo(input.orderNumber);
+  const paidAt = input.paidAt ? new Date(input.paidAt) : new Date();
+  const { date, time } = nowParts(paidAt);
+  const receiptNo = padReceiptNo(input.orderNumber, paidAt);
   const isTakeaway = input.type === "TAKEAWAY";
   const customer =
     input.customerName?.trim() || (isTakeaway ? "-" : "Walk-in");

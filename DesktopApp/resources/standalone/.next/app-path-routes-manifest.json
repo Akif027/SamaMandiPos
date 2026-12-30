@@ -4,6 +4,7 @@
   "/api/auth/login/route": "/api/auth/login",
   "/api/auth/logout/route": "/api/auth/logout",
   "/api/auth/me/route": "/api/auth/me",
+  "/api/bills/route": "/api/bills",
   "/api/inventory/route": "/api/inventory",
   "/api/menu/route": "/api/menu",
   "/api/notes/route": "/api/notes",

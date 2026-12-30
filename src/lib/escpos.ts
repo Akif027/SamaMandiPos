@@ -132,9 +132,11 @@ export function buildBillTicket(input: {
   total: number;
   payMethod?: string;
   qrRaster?: Uint8Array | null;
+  /** When the bill was paid, for printing it again later */
+  paidAt?: string | null;
 }): Uint8Array {
   const outlet = input.outlet || { name: "Sama Mandi" };
-  const now = new Date();
+  const now = input.paidAt ? new Date(input.paidAt) : new Date();
   const isTakeaway = input.type === "TAKEAWAY";
   const parts: Uint8Array[] = [
     INIT,
