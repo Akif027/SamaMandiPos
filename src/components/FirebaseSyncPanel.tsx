@@ -1,17 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  bootstrapOutletToFirebase,
-  cloudOutletReady,
-  syncCloudFloor,
-} from "@/lib/cloud/pos";
-import { syncAllStaffToCloud } from "@/lib/cloud/staff";
+import { bootstrapOutletToFirebase, cloudOutletReady } from "@/lib/cloud/pos";
+import { cloudError } from "@/lib/cloud/core";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 
 export function FirebaseSyncPanel() {
   const configured = isFirebaseConfigured();
-  const [ready, setReady] = useState(false);
+  // null while checking, or when Firebase cannot be reached
+  const [ready, setReady] = useState<boolean | null>(null);
+  const [offline, setOffline] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -22,8 +20,10 @@ export function FirebaseSyncPanel() {
     }
     try {
       setReady(await cloudOutletReady());
+      setOffline(false);
     } catch {
-      setReady(false);
+      setReady(null);
+      setOffline(true);
     }
   }, [configured]);
 
@@ -35,25 +35,25 @@ export function FirebaseSyncPanel() {
     setBusy(true);
     setMessage("");
     try {
-      const [tablesRes, menuRes, settingsRes, staffRes] = await Promise.all([
+      const [tablesRes, menuRes, settingsRes] = await Promise.all([
         fetch("/api/tables"),
         fetch("/api/menu?all=1"),
         fetch("/api/settings"),
-        fetch("/api/staff", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "exportCloud" }),
-        }),
       ]);
       const tables = await tablesRes.json();
       const menu = await menuRes.json();
       const settings = await settingsRes.json();
-      const staffPayload = await staffRes.json();
-      if (!staffRes.ok) {
-        throw new Error(staffPayload.error || "Could not export staff for cloud");
-      }
 
-      await bootstrapOutletToFirebase({
+      // Staff first, so a failure here leaves the button available to retry
+      const staffRes = await fetch("/api/staff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "seedCloud" }),
+      });
+      const staff = await staffRes.json();
+      if (!staffRes.ok) throw new Error(staff.error || "Could not upload staff");
+
+      const { uploaded } = await bootstrapOutletToFirebase({
         areas: (tables.areas || []).map(
           (a: {
             id: string;
@@ -131,19 +131,16 @@ export function FirebaseSyncPanel() {
         settings: settings.settings || {},
       });
 
-      // Also hides tables and areas that were deleted on this PC
-      await syncCloudFloor(tables.areas || []);
-
-      const staffCount = await syncAllStaffToCloud(staffPayload.staff || []);
+      if (staff.count) uploaded.push("staff");
 
       setMessage(
-        `Outlet uploaded to Firebase (${staffCount} staff PINs synced). Phone APK works without PC IP.`
+        uploaded.length
+          ? `Uploaded ${uploaded.join(", ")} to Firebase. Phone APK works without PC IP.`
+          : "Firebase already has this outlet, so nothing was replaced."
       );
       await refresh();
     } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Could not upload to Firebase"
-      );
+      setMessage(cloudError(error, "Could not upload to Firebase"));
     } finally {
       setBusy(false);
     }
@@ -168,9 +165,24 @@ export function FirebaseSyncPanel() {
         </div>
         <div>
           Outlet cloud data:{" "}
-          <strong>{ready ? "Ready" : "Not uploaded yet"}</strong>
+          <strong>
+            {ready ? "Ready" : offline ? "Cannot reach Firebase" : ready === null ? "Checking…" : "Not uploaded yet"}
+          </strong>
         </div>
       </div>
+
+      {configured && ready && (
+        <div className="space-y-1 text-sm text-[var(--muted)]">
+          <p>
+            Tables, orders, menu, staff logins and the bill header sync on their own
+            across every PC and phone. There is nothing to upload.
+          </p>
+          <p>
+            Kept only on this PC: inventory, salary, pending payments, notes, day-end
+            closing and printer choices.
+          </p>
+        </div>
+      )}
 
       {!configured && (
         <ol className="list-decimal space-y-1 pl-5 text-sm text-[var(--muted)]">
@@ -192,13 +204,21 @@ export function FirebaseSyncPanel() {
         </ol>
       )}
 
-      {configured && (
+      {configured && ready === false && (
         <button
           disabled={busy}
           onClick={() => void uploadOutlet()}
           className="touch-btn bg-[var(--brand)] px-5 text-white"
         >
-          {ready ? "Re-upload tables & menu to Firebase" : "Upload outlet to Firebase"}
+          Upload outlet to Firebase
+        </button>
+      )}
+      {configured && offline && (
+        <button
+          onClick={() => void refresh()}
+          className="touch-btn border border-[var(--line)] bg-white px-5"
+        >
+          Check again
         </button>
       )}
 

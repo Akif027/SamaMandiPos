@@ -1,23 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addItemsToCloudOrder,
+  allKitchenReady,
   cloudOutletReady,
   createCloudOrder,
   getCloudOrder,
-  loadCloudMenu,
+  handOverCloudTakeaway,
   markCloudKotPrinted,
+  PAID_TAKEAWAY_MINUTES,
   removeCloudOrderItem,
   setCloudBillPrinted,
   settleCloudOrder,
   shiftCloudOrder,
   subscribeCloudFloor,
+  subscribeCloudHeader,
+  subscribeCloudMenu,
   type CloudCategory,
   type CloudMenuItem,
   type CloudOrder,
   type FloorArea,
 } from "./lib/pos";
 import { isFirebaseConfigured } from "./lib/firebase";
-import { cloudStaffStillActive, loginWithPhonePin } from "./lib/staff";
+import { loginWithPhonePin, subscribeCloudStaff } from "./lib/staff";
 import {
   clearSession,
   loadSession,
@@ -28,7 +32,7 @@ import {
   printBillFromPhone,
   printKitchenFromPhone,
 } from "./lib/printService";
-import { loadPrinterSettings, printerLabel } from "./lib/printerSettings";
+import { loadPrinterSettings, printerLabel, savePrinterSettings } from "./lib/printerSettings";
 import { PrinterSettings } from "./PrinterSettings";
 import { applyTheme, readTheme, type ThemeName } from "./theme";
 import {
@@ -147,6 +151,10 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [floorSyncAt, setFloorSyncAt] = useState<number | null>(null);
   const [takeaways, setTakeaways] = useState<CloudOrder[]>([]);
+  const [paidTakeaways, setPaidTakeaways] = useState<CloudOrder[]>([]);
+  const [viewPaidId, setViewPaidId] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
+  const savedPackagingRef = useRef("");
   const [floorTab, setFloorTab] = useState<string>(OWN_SOURCE_ID);
   const [lastAdded, setLastAdded] = useState("");
   const [theme, setTheme] = useState<ThemeName>(() => readTheme());
@@ -156,19 +164,25 @@ export default function App() {
   const cartLinesRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(false);
 
+  const sessionId = session?.id;
   useEffect(() => {
-    if (!session) return;
-    void cloudStaffStillActive(session.id)
-      .then((active) => {
-        if (!active) {
-          clearSession();
-          setSession(null);
-          setScreen({ name: "login" });
-          setError("This login is no longer active");
-        }
-      })
-      .catch(() => undefined);
-  }, [session]);
+    if (!sessionId) return;
+    return subscribeCloudStaff(sessionId, (staff) => {
+      if (!staff) {
+        clearSession();
+        setSession(null);
+        setCart([]);
+        setOrder(null);
+        setScreen({ name: "login" });
+        setError("This login is no longer active");
+        return;
+      }
+      const current = loadSession();
+      if (current && (current.role !== staff.role || current.name !== staff.name)) {
+        setSession(saveSession(staff));
+      }
+    });
+  }, [sessionId]);
 
   useEffect(() => {
     if (!isFirebaseConfigured()) {
@@ -184,11 +198,16 @@ export default function App() {
   useEffect(() => {
     const onBack = () => {
       const handled =
+        !!viewPaidId ||
         screen.name === "order" ||
         screen.name === "takeaway" ||
         screen.name === "printers";
       (window as Window & { __samaBackHandled?: boolean }).__samaBackHandled = handled;
       if (!handled) return;
+      if (viewPaidId) {
+        setViewPaidId(null);
+        return;
+      }
       if (shiftOpen) {
         if (!busyRef.current) setShiftOpen(false);
         return;
@@ -202,15 +221,17 @@ export default function App() {
     };
     window.addEventListener("sama-back", onBack);
     return () => window.removeEventListener("sama-back", onBack);
-  }, [screen.name, cart.length, shiftOpen]);
+  }, [screen.name, cart.length, shiftOpen, viewPaidId]);
 
   useEffect(() => {
-    if (!session) return;
+    if (!sessionId) return;
     const unsub = subscribeCloudFloor(
-      (next) => {
+      (next, meta) => {
         setAreas(next);
-        setFloorSyncAt(Date.now());
+        setOffline(!meta.fromServer);
+        if (meta.fromServer) setFloorSyncAt(Date.now());
         setError((prev) =>
+          prev.startsWith("Live sync") ||
           prev.toLowerCase().includes("firestore") ||
           prev.toLowerCase().includes("permission") ||
           prev.toLowerCase().includes("listener")
@@ -219,47 +240,35 @@ export default function App() {
         );
       },
       (orders) => setTakeaways(orders),
-      (err) => setError(`Live sync: ${err.message}`)
+      (err) => setError(`Live sync: ${err.message}`),
+      (orders) => setPaidTakeaways(orders)
     );
     if (!unsub) {
       setError("Could not start Firebase floor listener");
     }
-    return () => unsub?.();
-  }, [session]);
-
-  useEffect(() => {
-    if (!session || (screen.name !== "order" && screen.name !== "takeaway")) {
-      return;
-    }
-    let alive = true;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    const loadMenu = () =>
-      loadCloudMenu()
-        .then((cats) => {
-          if (!alive) return;
-          if (!cats.length) {
-            retry = setTimeout(loadMenu, 3000);
-            return;
-          }
-          setMenu(cats);
-          setCategoryId((prev) => prev || cats[0]?.id || "");
-        })
-        .catch((err) => {
-          if (!alive) return;
-          setError(err instanceof Error ? err.message : "Menu load failed");
-          retry = setTimeout(loadMenu, 3000);
-        });
-    void loadMenu();
-    const onOnline = () => void loadMenu();
-    window.addEventListener("online", onOnline);
-    const menuTimer = setInterval(() => void loadMenu(), 20000);
+    const unsubMenu = subscribeCloudMenu(
+      (cats) => {
+        setMenu(cats);
+        setCategoryId((prev) =>
+          cats.some((c) => c.id === prev) ? prev : cats[0]?.id || ""
+        );
+      },
+      (err) => setError(`Live sync: ${err.message}`)
+    );
+    const unsubHeader = subscribeCloudHeader((header) => {
+      savePrinterSettings({
+        ...loadPrinterSettings(),
+        outletName: header.name,
+        outletAddress: header.address,
+        outletContact: header.contact,
+      });
+    });
     return () => {
-      alive = false;
-      if (retry) clearTimeout(retry);
-      window.removeEventListener("online", onOnline);
-      clearInterval(menuTimer);
+      unsub?.();
+      unsubMenu?.();
+      unsubHeader?.();
     };
-  }, [session, screen.name]);
+  }, [sessionId]);
 
   const openTableId = screen.name === "order" ? screen.tableId : null;
   const openTableName = screen.name === "order" ? screen.tableName : "";
@@ -267,37 +276,45 @@ export default function App() {
 
   // Keep an open takeaway in sync when another device changes or settles it
   useEffect(() => {
-    if (screen.name !== "takeaway" || !order?.id) return;
+    // While this phone is saving, the result of that save updates the screen
+    if (screen.name !== "takeaway" || !order?.id || busy) return;
     const live = takeaways.find((row) => row.id === order.id);
     if (live) {
       setOrder(live);
+      const saved = `${live.id}:${live.packagingFee ?? DEFAULT_PACKAGING}`;
+      if (savedPackagingRef.current !== saved) {
+        savedPackagingRef.current = saved;
+        setPackagingInput(String(live.packagingFee ?? DEFAULT_PACKAGING));
+      }
       return;
     }
     let alive = true;
-    void getCloudOrder(order.id).then((fresh) => {
-      if (!alive || !fresh) return;
-      if (["SETTLED", "CANCELLED", "DELETED"].includes(fresh.status)) {
-        setOrder(null);
-        setCart([]);
-        setScreen({ name: "floor" });
-        setMessage("This takeaway was closed on another device");
-        return;
-      }
-      setOrder(fresh);
-    });
+    getCloudOrder(order.id)
+      .then((fresh) => {
+        if (!alive || !fresh || busyRef.current) return;
+        if (["SETTLED", "CANCELLED", "DELETED"].includes(fresh.status)) {
+          setOrder(null);
+          setCart([]);
+          setScreen({ name: "floor" });
+          setMessage("This takeaway was closed on another device");
+          return;
+        }
+        setOrder(fresh);
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, [takeaways, screen.name, order?.id]);
+  }, [takeaways, screen.name, order?.id, busy]);
 
   // When Firebase floor updates, refresh the open order panel from live data
   useEffect(() => {
-    if (!openTableId) return;
+    if (!openTableId || busy) return;
     const allTables = areas.flatMap((a) => a.tables);
     const table = allTables.find((t) => t.id === openTableId);
     // Floor has not arrived yet — keep the screen the waiter already opened
-    if (!table) return;
-    const running = table.orders?.[0];
+    if (!allTables.length) return;
+    const running = table?.orders?.[0];
     // The counter shifted this order to another table — follow it there
     if (openOrderId && running?.id !== openOrderId) {
       const movedTo = allTables.find(
@@ -315,8 +332,35 @@ export default function App() {
         return;
       }
     }
-    if (!running) return;
+    if (!running) {
+      if (!openOrderId) {
+        if (!table) {
+          setCart([]);
+          setShiftOpen(false);
+          setScreen({ name: "floor" });
+          setMessage(`Table ${openTableName} was removed from the layout`);
+        }
+        return;
+      }
+      // The bill left this table. Confirm before dropping it from the screen.
+      let alive = true;
+      getCloudOrder(openOrderId)
+        .then((fresh) => {
+          if (!alive || busyRef.current) return;
+          if (fresh && !["SETTLED", "CANCELLED", "DELETED"].includes(fresh.status)) return;
+          // Unsent items stay, ready to start a new bill
+          setOrder(null);
+          setShiftOpen(false);
+          setScreen({ name: "order", tableId: openTableId, tableName: openTableName });
+          setMessage(`The bill on ${openTableName} was closed on another device`);
+        })
+        .catch(() => undefined);
+      return () => {
+        alive = false;
+      };
+    }
 
+    const tableName = table?.name || openTableName;
     setOrder({
       id: running.id,
       orderNumber: running.orderNumber,
@@ -324,7 +368,7 @@ export default function App() {
       type: (running.type as "DINE_IN" | "TAKEAWAY") || "DINE_IN",
       status: running.status,
       tableId: openTableId,
-      tableName: openTableName,
+      tableName,
       customerName: running.customerName,
       customerPhone: running.customerPhone,
       subtotal: running.items.reduce((s, i) => s + i.lineTotal, 0),
@@ -336,15 +380,15 @@ export default function App() {
       updatedAt: Date.now(),
     });
 
-    if (openOrderId !== running.id) {
+    if (openOrderId !== running.id || tableName !== openTableName) {
       setScreen({
         name: "order",
         tableId: openTableId,
-        tableName: openTableName,
+        tableName,
         orderId: running.id,
       });
     }
-  }, [areas, openTableId, openTableName, openOrderId]);
+  }, [areas, openTableId, openTableName, openOrderId, busy]);
 
   const items = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -362,8 +406,7 @@ export default function App() {
   const packaging =
     screen.name === "takeaway" ? Math.max(0, Number(packagingInput) || 0) : 0;
   const billTotal =
-    Math.max(0, (order?.subtotal || 0) - (order?.discount || 0)) +
-    cartTotal +
+    Math.max(0, (order?.subtotal || 0) + cartTotal - (order?.discount || 0)) +
     packaging;
   const hasPalaceFloor = areas.some((a) => isPalaceFloor(a.floor));
   const shownFloor = hasPalaceFloor ? floorTab : OWN_SOURCE_ID;
@@ -436,11 +479,33 @@ export default function App() {
     setCustomerName(next.customerName || "");
     setCustomerPhone(next.customerPhone || "");
     setPackagingInput(String(next.packagingFee ?? DEFAULT_PACKAGING));
+    savedPackagingRef.current = `${next.id}:${next.packagingFee ?? DEFAULT_PACKAGING}`;
     setScreen({ name: "takeaway" });
+  }
+
+  async function handOver(id: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await handOverCloudTakeaway(id);
+      setViewPaidId(null);
+      setMessage("Takeaway handed over");
+    } catch (err) {
+      setViewPaidId(null);
+      setError(err instanceof Error ? err.message : "Could not update the takeaway");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   }
 
   function openTable(table: FloorArea["tables"][number]) {
     setShiftOpen(false);
+    // A name typed for an earlier takeaway must not land on this bill
+    setCustomerName("");
+    setCustomerPhone("");
     setCart([]);
     setLastAdded("");
     setSearch("");
@@ -606,7 +671,10 @@ export default function App() {
             quantity: p.quantity,
             printKitchen: p.printKitchen,
           })),
-          screen.name === "takeaway" ? packaging : undefined
+          screen.name === "takeaway" ? packaging : undefined,
+          undefined,
+          true,
+          { name: customerName, phone: customerPhone }
         );
         nextOrder = result.order;
         kotItemIds = result.added.map((item) => item.id);
@@ -765,7 +833,10 @@ export default function App() {
     }
   }
 
-  async function ensureOrderSent(sendKot = true): Promise<CloudOrder | null> {
+  async function ensureOrderSent(
+    sendKot: boolean,
+    sentIds: string[]
+  ): Promise<CloudOrder | null> {
     if (!session) return null;
     if (!cart.length) return order;
 
@@ -784,8 +855,9 @@ export default function App() {
 
     if (screen.name === "order" && (screen.orderId || order?.id)) {
       const id = screen.orderId || order!.id;
-      const result = await addItemsToCloudOrder(id, payload, undefined, sendKot);
+      const result = await addItemsToCloudOrder(id, payload, undefined, undefined, sendKot);
       nextOrder = result.order;
+      sentIds.push(...result.added.map((item) => item.id));
     } else if (screen.name === "order") {
       nextOrder = await createCloudOrder({
         type: "DINE_IN",
@@ -795,6 +867,7 @@ export default function App() {
         items: payload,
         sendKot,
       });
+      sentIds.push(...nextOrder.items.map((item) => item.id));
       setAreas((prev) =>
         applyOrderToFloor(prev, nextOrder!, screen.tableId, screen.tableName)
       );
@@ -810,9 +883,11 @@ export default function App() {
           order.id,
           payload,
           packaging,
+          undefined,
           sendKot
         );
         nextOrder = result.order;
+        sentIds.push(...result.added.map((item) => item.id));
       } else {
         nextOrder = await createCloudOrder({
           type: "TAKEAWAY",
@@ -823,6 +898,7 @@ export default function App() {
           items: payload,
           sendKot,
         });
+        sentIds.push(...nextOrder.items.map((item) => item.id));
       }
     }
 
@@ -854,7 +930,9 @@ export default function App() {
       }));
       // Takeaway pay still sends a kitchen ticket. Dine-in pay prints the bill only.
       const sendKot = screen.name === "takeaway";
-      const live = await ensureOrderSent(sendKot);
+      const seenIds = (order?.items || []).map((item) => item.id);
+      const sentIds: string[] = [];
+      const live = await ensureOrderSent(sendKot, sentIds);
       if (!live?.id) throw new Error("No order to settle");
 
       let kotNote = "";
@@ -874,6 +952,10 @@ export default function App() {
             : printed.reason
               ? ` · ${printed.reason}`
               : "";
+          // Tells the counter PC not to print the same ticket again
+          if (printed.printed) {
+            await markCloudKotPrinted(live.id, sentIds).catch(() => undefined);
+          }
         } catch (printErr) {
           kotNote = ` · kitchen print failed: ${
             printErr instanceof Error ? printErr.message : "printer error"
@@ -887,8 +969,10 @@ export default function App() {
         live.id,
         method,
         packaging,
+        undefined,
         phonePrintsBill,
-        { name: customerName, phone: customerPhone }
+        { name: customerName, phone: customerPhone },
+        [...seenIds, ...sentIds]
       );
 
       let printNote = "";
@@ -1021,6 +1105,7 @@ export default function App() {
   }
 
   if (screen.name === "floor") {
+    const viewingPaid = paidTakeaways.find((row) => row.id === viewPaidId);
     return (
       <div className="shell">
         <header className="topbar floor-top">
@@ -1076,6 +1161,11 @@ export default function App() {
         </header>
         {message && <div className="banner ok">{message}</div>}
         {error && <div className="banner bad">{error}</div>}
+        {offline && (
+          <div className="banner bad">
+            Offline. Tables may be out of date until the internet is back.
+          </div>
+        )}
         <div className="floor">
           {(() => {
             const ps = loadPrinterSettings();
@@ -1114,26 +1204,34 @@ export default function App() {
           )}
           {!isPalaceFloor(shownFloor) && (
             <section className="area">
-              <h2>Open takeaways</h2>
-              {takeaways.length === 0 ? (
-                <p className="hint">No takeaway waiting for payment</p>
+              <h2>Live takeaways</h2>
+              {takeaways.length + paidTakeaways.length === 0 ? (
+                <p className="hint">No takeaways in progress</p>
               ) : (
                 <div className="table-grid">
-                  {takeaways.map((order) => (
-                    <button
-                      key={order.id}
-                      type="button"
-                      className="table-tile busy"
-                      onClick={() => openTakeawayOrder(order)}
-                    >
-                      <span className="table-name">
-                        Token {order.tokenNumber || order.orderNumber}
-                      </span>
-                      <span className="table-meta">
-                        #{order.orderNumber} · {money(order.total)}
-                      </span>
-                    </button>
-                  ))}
+                  {[...takeaways, ...paidTakeaways].map((row) => {
+                    const paid = row.status === "SETTLED";
+                    const ready = row.status === "READY" || allKitchenReady(row);
+                    return (
+                      <button
+                        key={row.id}
+                        type="button"
+                        className={`table-tile ${ready ? "ready" : paid ? "paid" : "busy"}`}
+                        onClick={() => (paid ? setViewPaidId(row.id) : openTakeawayOrder(row))}
+                      >
+                        <span className="table-name">
+                          Token {row.tokenNumber || row.orderNumber}
+                        </span>
+                        <span className="table-meta">
+                          #{row.orderNumber} · {money(row.total)}
+                        </span>
+                        <span className="table-meta">
+                          {paid ? "Paid" : "Unpaid"}
+                          {ready ? " · Ready" : ""}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -1167,6 +1265,53 @@ export default function App() {
             </section>
           ))}
         </div>
+        {viewingPaid && (
+          <div className="shift-overlay">
+            <div className="shift-sheet" role="dialog" aria-modal="true" aria-labelledby="paid-title">
+              <div>
+                <h3 id="paid-title">
+                  Token {viewingPaid.tokenNumber || viewingPaid.orderNumber} · #{viewingPaid.orderNumber}
+                </h3>
+                <p className="hint">
+                  Paid {money(viewingPaid.total)} by {viewingPaid.payMethod}
+                  {viewingPaid.customerName ? ` · ${viewingPaid.customerName}` : ""}
+                  {viewingPaid.customerPhone ? ` · ${viewingPaid.customerPhone}` : ""}
+                </p>
+              </div>
+              <div className="shift-list">
+                <ul className="lines">
+                  {(viewingPaid.items || []).map((item) => (
+                    <li key={item.id}>
+                      <div>
+                        <strong>
+                          {item.quantity} × {item.name}
+                          {item.variantName ? ` (${item.variantName})` : ""}
+                        </strong>
+                        {item.ready && item.printKitchen !== false && <span>Ready</span>}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <p className="hint">
+                Paid takeaways leave this list on their own after {PAID_TAKEAWAY_MINUTES} minutes.
+              </p>
+              <div className="shift-actions">
+                <button type="button" className="ghost" onClick={() => setViewPaidId(null)}>
+                  Close
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => void handOver(viewingPaid.id)}
+                >
+                  Handed over
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

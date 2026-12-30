@@ -1,8 +1,8 @@
 import {
   collection,
   doc,
-  getDoc,
   getDocs,
+  onSnapshot,
   query,
   where,
 } from "firebase/firestore";
@@ -62,11 +62,30 @@ export async function findCloudStaffByPhone(
   return null;
 }
 
-export async function cloudStaffStillActive(staffId: string) {
+/** Follows this login live. `null` means it was disabled or deleted on the PC. */
+export function subscribeCloudStaff(
+  staffId: string,
+  onChange: (staff: CloudStaff | null) => void
+) {
   const db = getFirebaseDb();
-  if (!db) return true;
-  const snap = await getDoc(doc(db, "outlets", OUTLET_ID, "staff", staffId));
-  return snap.exists() && snap.data().active !== false;
+  if (!db) return () => undefined;
+  return onSnapshot(
+    doc(db, "outlets", OUTLET_ID, "staff", staffId),
+    (snap) => {
+      // Only the server can say a login is gone
+      if (!snap.exists() && snap.metadata.fromCache) return;
+      const data = snap.data();
+      if (!data || data.active === false) return onChange(null);
+      onChange({
+        id: snap.id,
+        name: String(data.name || ""),
+        phone: String(data.phone || ""),
+        role: String(data.role || "WAITER"),
+        active: true,
+      });
+    },
+    () => undefined
+  );
 }
 
 export async function loginWithPhonePin(phone: string, pin: string) {

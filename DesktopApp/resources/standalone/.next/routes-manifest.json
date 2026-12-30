@@ -132,6 +132,12 @@
       "namedRegex": "^/api/staff(?:/)?$"
     },
     {
+      "page": "/api/sync",
+      "regex": "^/api/sync(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/sync(?:/)?$"
+    },
+    {
       "page": "/api/tables",
       "regex": "^/api/tables(?:/)?$",
       "routeKeys": {},

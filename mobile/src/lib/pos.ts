@@ -3,18 +3,21 @@ import {
   doc,
   getDoc,
   enableNetwork,
-  getDocs,
   getDocsFromServer,
   onSnapshot,
   query,
   runTransaction,
-  type QuerySnapshot,
   setDoc,
   where,
+  type Firestore,
+  type Query,
+  type QuerySnapshot,
   type Unsubscribe,
 } from "firebase/firestore";
 import { getFirebaseDb, isFirebaseConfigured, OUTLET_ID } from "./firebase";
 import { OWN_SOURCE_ID } from "./sources";
+
+// Order handling here mirrors src/lib/cloud/pos.ts. Keep the two in step.
 
 export type CloudOrderItem = {
   id: string;
@@ -29,6 +32,7 @@ export type CloudOrderItem = {
   notes?: string | null;
   kotSent?: boolean;
   kotPrinted?: boolean;
+  /** False keeps the line on the bill and off the kitchen ticket. */
   printKitchen?: boolean;
   ready?: boolean;
 };
@@ -41,6 +45,8 @@ export type CloudOrder = {
   status: string;
   tableId?: string | null;
   tableName?: string | null;
+  /** Floor the table was on when the order started */
+  floor?: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
   notes?: string | null;
@@ -51,10 +57,14 @@ export type CloudOrder = {
   total: number;
   items: CloudOrderItem[];
   createdAt?: string;
+  settledAt?: string;
   updatedAt?: number;
   cashierName?: string | null;
   payMethod?: string | null;
+  /** Set when the device that settled the bill is printing it itself. */
   billPrinted?: boolean;
+  /** When a paid takeaway was handed to the customer */
+  handedOverAt?: string | null;
 };
 
 export type CloudMenuVariant = {
@@ -113,12 +123,51 @@ export type FloorArea = {
   }>;
 };
 
-function dbOrThrow() {
+export type RawDoc = { id: string; data: Record<string, unknown> };
+
+export function dbOrThrow() {
   if (!isFirebaseConfigured()) throw new Error("Firebase is not configured");
   const db = getFirebaseDb();
   if (!db) throw new Error("Firebase DB unavailable");
   return db;
 }
+
+export function oDoc(db: Firestore, ...parts: string[]) {
+  // outlets/{outletId}/...
+  return doc(db, "outlets", OUTLET_ID, ...(parts as [string, ...string[]]));
+}
+
+export function oCol(db: Firestore, ...parts: string[]) {
+  return collection(db, "outlets", OUTLET_ID, ...(parts as [string, ...string[]]));
+}
+
+export function rawDocs(snap: QuerySnapshot): RawDoc[] {
+  return snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
+}
+
+function todayBusinessDate() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+type NewItem = {
+  menuItemId: string;
+  variantId?: string;
+  name: string;
+  variantName?: string;
+  unitPrice: number;
+  quantity: number;
+  source?: string | null;
+  printKitchen?: boolean;
+};
+
+const OPEN_STATUSES = ["OPEN", "KOT_SENT", "READY", "BILLED"];
+
+/** A paid takeaway nobody marks done leaves the live list after this long. */
+export const PAID_TAKEAWAY_MINUTES = 60;
 
 /** Firestore rejects `undefined` fields — strip them before every write. */
 function stripUndefined<T>(value: T): T {
@@ -136,44 +185,71 @@ function stripUndefined<T>(value: T): T {
   return value;
 }
 
-function oDoc(db: ReturnType<typeof dbOrThrow>, ...parts: string[]) {
-  return doc(db, "outlets", OUTLET_ID, ...(parts as [string, ...string[]]));
-}
-
-function oCol(db: ReturnType<typeof dbOrThrow>, ...parts: string[]) {
-  return collection(db, "outlets", OUTLET_ID, ...(parts as [string, ...string[]]));
-}
-
-function todayBusinessDate() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
 /** Item rates already include GST, so no tax is added on top. */
 function recomputeTotals(input: {
   subtotal: number;
   discount: number;
   packagingFee: number;
 }) {
-  const net = Math.max(0, input.subtotal - input.discount);
+  const subtotal = Number(input.subtotal.toFixed(2));
+  // A discount can never be more than the items cost
+  const discount = Math.min(Math.max(0, input.discount || 0), subtotal);
+  const packagingFee = Math.max(0, input.packagingFee || 0);
   return {
+    subtotal,
+    discount,
+    packagingFee,
     taxAmount: 0,
-    total: Number((net + input.packagingFee).toFixed(2)),
+    total: Number((subtotal - discount + packagingFee).toFixed(2)),
   };
 }
 
-async function nextCounter(name: string) {
-  const db = dbOrThrow();
-  const ref = oDoc(db, "counters", name);
-  return runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref);
-    const value = Number(snap.data()?.value || 0) + 1;
-    tx.set(ref, { value, updatedAt: Date.now() }, { merge: true });
-    return value;
-  });
+const sumLines = (items: CloudOrderItem[]) =>
+  items.reduce((s, i) => s + (i.lineTotal || 0), 0);
+
+function toOrder(d: { id: string; data: () => unknown }): CloudOrder {
+  return { ...(d.data() as Omit<CloudOrder, "id">), id: d.id };
+}
+
+function isOpenDineIn(order: { type?: unknown; status?: unknown }) {
+  return order.type === "DINE_IN" && OPEN_STATUSES.includes(String(order.status));
+}
+
+const kitchenLines = (order: { items?: CloudOrderItem[] }) =>
+  (order.items || []).filter((i) => i.kotSent !== false && i.printKitchen !== false);
+
+export function allKitchenReady(order: { items?: CloudOrderItem[] }) {
+  const lines = kitchenLines(order);
+  return lines.length > 0 && lines.every((i) => i.ready);
+}
+
+/**
+ * Most takeaways are paid the moment they are ordered, while the food is
+ * still cooking. They stay live until handed over or an hour has passed.
+ * Worked out from `settledAt`, so takeaways from older app versions show too.
+ */
+export function isLivePaidTakeaway(order: CloudOrder, now = Date.now()) {
+  if (order.type !== "TAKEAWAY" || order.status !== "SETTLED" || order.handedOverAt) {
+    return false;
+  }
+  const paidAt = Date.parse(order.settledAt || "");
+  return now - paidAt < PAID_TAKEAWAY_MINUTES * 60_000 && kitchenLines(order).length > 0;
+}
+
+function openOrdersQuery(db: Firestore) {
+  return query(oCol(db, "orders"), where("status", "in", OPEN_STATUSES));
+}
+
+function settledSinceQuery(db: Firestore, minutes: number) {
+  // createdAt and settledAt are UTC ISO strings, so string order is time order
+  const since = new Date(Date.now() - minutes * 60_000).toISOString();
+  return query(oCol(db, "orders"), where("settledAt", ">=", since));
+}
+
+/** Orders still running. Fails when offline, so a stale answer is never used. */
+async function loadOpenCloudOrders() {
+  const snap = await getDocsFromServer(openOrdersQuery(dbOrThrow()));
+  return snap.docs.map(toOrder);
 }
 
 export async function cloudOutletReady() {
@@ -184,122 +260,49 @@ export async function cloudOutletReady() {
   return snap.exists();
 }
 
-export async function loadCloudMenu(): Promise<CloudCategory[]> {
-  const db = dbOrThrow();
-  let catSnap;
-  let itemSnap;
-  try {
-    [catSnap, itemSnap] = await Promise.all([
-      getDocsFromServer(oCol(db, "menuCategories")),
-      getDocsFromServer(oCol(db, "menuItems")),
-    ]);
-  } catch {
-    [catSnap, itemSnap] = await Promise.all([
-      getDocs(oCol(db, "menuCategories")),
-      getDocs(oCol(db, "menuItems")),
-    ]);
-  }
-
-  const items = itemSnap.docs
-    .map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        name: String(data.name || ""),
-        basePrice: Number(data.basePrice || 0),
-        description: data.description ?? null,
-        available: data.available !== false,
-        archived: !!data.archived,
-        isFavorite: !!data.isFavorite,
-        categoryId: String(data.categoryId || ""),
-        source: data.source ? String(data.source) : null,
-        printKitchen: data.printKitchen !== false,
-        sortOrder: Number(data.sortOrder || 0),
-        variants: (Array.isArray(data.variants) ? data.variants : []).filter(
-          (variant) => variant.active !== false
-        ),
-      } satisfies CloudMenuItem;
-    })
+function buildMenu(catDocs: RawDoc[], itemDocs: RawDoc[]): CloudCategory[] {
+  const items = itemDocs
+    .map(({ id, data }) => ({
+      id,
+      name: String(data.name || ""),
+      basePrice: Number(data.basePrice || 0),
+      description: data.description ? String(data.description) : null,
+      available: data.available !== false,
+      archived: !!data.archived,
+      isFavorite: !!data.isFavorite,
+      categoryId: String(data.categoryId || ""),
+      source: data.source ? String(data.source) : null,
+      printKitchen: data.printKitchen !== false,
+      sortOrder: Number(data.sortOrder || 0),
+      variants: ((Array.isArray(data.variants) ? data.variants : []) as CloudMenuVariant[]).filter(
+        (variant) => variant.active !== false
+      ),
+    }))
     .filter((i) => !i.archived && i.available);
 
-  return catSnap.docs
-    .map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        name: String(data.name || ""),
-        color: String(data.color || "#0F766E"),
-        sortOrder: Number(data.sortOrder || 0),
-        active: data.active !== false,
-        items: items
-          .filter((i) => i.categoryId === d.id)
-          .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)),
-      } satisfies CloudCategory;
-    })
+  return catDocs
+    .map(({ id, data }) => ({
+      id,
+      name: String(data.name || ""),
+      color: String(data.color || "#0F766E"),
+      sortOrder: Number(data.sortOrder || 0),
+      active: data.active !== false,
+      items: items
+        .filter((i) => i.categoryId === id)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)),
+    }))
     .filter((c) => c.active)
     .sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
-function buildAreas(
-  areaDocs: Array<{ id: string; data: Record<string, unknown> }>,
-  tableDocs: Array<{ id: string; data: Record<string, unknown> }>,
-  orders: CloudOrder[]
-): FloorArea[] {
-  const openByTable = new Map<string, CloudOrder>();
-  for (const order of orders) {
-    if (
-      order.tableId &&
-      ["OPEN", "KOT_SENT", "READY", "BILLED"].includes(order.status) &&
-      order.type === "DINE_IN"
-    ) {
-      const prev = openByTable.get(order.tableId);
-      if (!prev || (order.updatedAt || 0) > (prev.updatedAt || 0)) {
-        openByTable.set(order.tableId, order);
-      }
-    }
-  }
-
-  return areaDocs
-    .filter((a) => a.data.active !== false)
-    .sort((a, b) => Number(a.data.sortOrder || 0) - Number(b.data.sortOrder || 0))
-    .map((area) => ({
-      id: area.id,
-      name: String(area.data.name || ""),
-      floor: String(area.data.floor || OWN_SOURCE_ID),
-      tables: tableDocs
-        .filter((t) => t.data.areaId === area.id && t.data.active !== false)
-        .sort((a, b) => Number(a.data.sortOrder || 0) - Number(b.data.sortOrder || 0))
-        .map((table) => {
-          const running = openByTable.get(table.id);
-          return {
-            id: table.id,
-            name: String(table.data.name || ""),
-            capacity: Number(table.data.capacity || 4),
-            status: running ? "OCCUPIED" : String(table.data.status || "FREE"),
-            orders: running
-              ? [
-                  {
-                    id: running.id,
-                    total: running.total,
-                    status: running.status,
-                    orderNumber: running.orderNumber,
-                    tokenNumber: running.tokenNumber,
-                    type: running.type,
-                    discount: running.discount,
-                    customerName: running.customerName,
-                    customerPhone: running.customerPhone,
-                    items: running.items,
-                  },
-                ]
-              : [],
-          };
-        }),
-    }));
-}
-
+/**
+ * Keep a Firestore listener alive across a dropped connection.
+ * An empty cache snapshot must not wipe the screen, and a failed listener
+ * has to be started again when the internet returns.
+ */
 function watchCollection(
-  db: NonNullable<ReturnType<typeof getFirebaseDb>>,
-  name: string,
+  db: Firestore,
+  source: string | Query,
   onSnap: (snap: QuerySnapshot) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
@@ -310,9 +313,10 @@ function watchCollection(
   const start = () => {
     if (stopped) return;
     unsub = onSnapshot(
-      oCol(db, name),
+      typeof source === "string" ? oCol(db, source) : source,
       { includeMetadataChanges: true },
       (snap) => {
+        // Offline cache can arrive empty and would wipe tables, menu, and bills
         if (snap.metadata.fromCache && snap.empty) return;
         onSnap(snap);
       },
@@ -333,78 +337,225 @@ function watchCollection(
     start();
   };
 
-  if (typeof window !== "undefined") window.addEventListener("online", onOnline);
+  // Android can freeze the connection while the app is in the background
+  let hiddenAt = 0;
+  const onVisible = () => {
+    if (document.visibilityState === "hidden") hiddenAt = Date.now();
+    else if (hiddenAt && Date.now() - hiddenAt > 30_000) onOnline();
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
+  }
   start();
 
   return () => {
     stopped = true;
     if (retry) clearTimeout(retry);
     unsub?.();
-    if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
+    }
   };
 }
 
-export function subscribeCloudFloor(
-  onData: (areas: FloorArea[]) => void,
-  onTakeaways?: (orders: CloudOrder[]) => void,
+export function subscribeCloudMenu(
+  onData: (categories: CloudCategory[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe | null {
   if (!isFirebaseConfigured()) return null;
   const db = getFirebaseDb();
   if (!db) return null;
+  let cats: RawDoc[] | null = null;
+  let items: RawDoc[] | null = null;
+  const emit = () => {
+    if (cats && items) onData(buildMenu(cats, items));
+  };
+  const c = watchCollection(db, "menuCategories", (s) => { cats = rawDocs(s); emit(); }, onError);
+  const i = watchCollection(db, "menuItems", (s) => { items = rawDocs(s); emit(); }, onError);
+  return () => { c(); i(); };
+}
 
-  let areas: Array<{ id: string; data: Record<string, unknown> }> = [];
-  let tables: Array<{ id: string; data: Record<string, unknown> }> = [];
-  let orders: CloudOrder[] = [];
-
-  const emit = () => onData(buildAreas(areas, tables, orders));
-
-  const unsubAreas = watchCollection(
-    db,
-    "areas",
+/** Bill header saved on the PC, once a PC has shared it. */
+export function subscribeCloudHeader(
+  onChange: (header: { name: string; address: string; contact: string }) => void
+): Unsubscribe | null {
+  const db = getFirebaseDb();
+  if (!db) return null;
+  return onSnapshot(
+    oDoc(db, "meta", "outlet"),
     (snap) => {
-      areas = snap.docs.map((d) => ({
-        id: d.id,
-        data: d.data() as Record<string, unknown>,
-      }));
-      emit();
+      const d = snap.data();
+      if (!d?.headerUpdatedAt) return;
+      onChange({
+        name: String(d.name || "Sama Mandi"),
+        address: String(d.address || ""),
+        contact: String(d.contact || ""),
+      });
     },
-    (err) => onError?.(err)
+    () => undefined
   );
+}
 
-  const unsubTables = watchCollection(
+function buildAreas(areaDocs: RawDoc[], tableDocs: RawDoc[], orders: CloudOrder[]): FloorArea[] {
+  const openByTable = new Map<string, CloudOrder>();
+  const orphans: CloudOrder[] = [];
+  const tableById = new Map(tableDocs.map((t) => [t.id, t]));
+  const areaById = new Map(areaDocs.map((a) => [a.id, a]));
+  const busyAreas = new Set<string>();
+
+  for (const order of orders) {
+    if (!isOpenDineIn(order)) continue;
+    const table = order.tableId ? tableById.get(order.tableId) : undefined;
+    const areaId = String(table?.data.areaId || "");
+    if (!table || !areaById.has(areaId)) {
+      orphans.push(order);
+      continue;
+    }
+    busyAreas.add(areaId);
+    const prev = openByTable.get(table.id);
+    // The oldest bill holds the table, so the tile does not flip between two
+    if (!prev || (order.orderNumber || 0) < (prev.orderNumber || 0)) {
+      openByTable.set(table.id, order);
+    }
+  }
+
+  const tile = (id: string, name: string, capacity: number, running?: CloudOrder) => ({
+    id,
+    name,
+    capacity,
+    // Only a running bill makes a table busy. A leftover status is ignored.
+    status: running ? "OCCUPIED" : "FREE",
+    orders: running
+      ? [
+          {
+            id: running.id,
+            total: running.total,
+            status: running.status,
+            orderNumber: running.orderNumber,
+            tokenNumber: running.tokenNumber,
+            type: running.type,
+            discount: running.discount,
+            customerName: running.customerName,
+            customerPhone: running.customerPhone,
+            items: running.items || [],
+          },
+        ]
+      : [],
+  });
+  const bySort = (a: RawDoc, b: RawDoc) =>
+    Number(a.data.sortOrder || 0) - Number(b.data.sortOrder || 0) ||
+    String(a.data.name || "").localeCompare(String(b.data.name || ""));
+
+  // A table taken off the floor stays visible until its bill is settled
+  const areas: FloorArea[] = areaDocs
+    .filter((a) => a.data.active !== false || busyAreas.has(a.id))
+    .sort(bySort)
+    .map((area) => ({
+      id: area.id,
+      name: String(area.data.name || ""),
+      floor: String(area.data.floor || OWN_SOURCE_ID),
+      tables: tableDocs
+        .filter(
+          (t) =>
+            t.data.areaId === area.id &&
+            (openByTable.has(t.id) || (area.data.active !== false && t.data.active !== false))
+        )
+        .sort(bySort)
+        .map((table) =>
+          tile(
+            table.id,
+            String(table.data.name || ""),
+            Number(table.data.capacity || 4),
+            openByTable.get(table.id)
+          )
+        ),
+    }));
+
+  for (const floor of new Set(orphans.map((o) => o.floor || OWN_SOURCE_ID))) {
+    areas.push({
+      id: `other-${floor}`,
+      name: "Removed tables",
+      floor,
+      tables: orphans
+        .filter((o) => (o.floor || OWN_SOURCE_ID) === floor)
+        .map((o) => tile(o.tableId || o.id, o.tableName || "Table", 0, o)),
+    });
+  }
+  return areas;
+}
+
+const byOrderNumber = (a: CloudOrder, b: CloudOrder) =>
+  (a.orderNumber || 0) - (b.orderNumber || 0);
+
+/**
+ * Running orders plus bills paid recently. Reading only these keeps the app
+ * fast and inside Firebase's free daily limit as history grows.
+ */
+function watchLiveOrders(
+  db: Firestore,
+  onSnap: (orders: CloudOrder[], fromServer: boolean) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  let open: QuerySnapshot | null = null;
+  let paid: QuerySnapshot | null = null;
+  const emit = () => {
+    if (!open || !paid) return;
+    const byId = new Map<string, CloudOrder>();
+    // The two listeners update separately. A paid bill wins over its open copy.
+    for (const d of [...open.docs, ...paid.docs]) byId.set(d.id, toOrder(d));
+    onSnap([...byId.values()], !open.metadata.fromCache && !paid.metadata.fromCache);
+  };
+  const unsubOpen = watchCollection(db, openOrdersQuery(db), (s) => { open = s; emit(); }, onError);
+  const unsubPaid = watchCollection(
     db,
-    "tables",
-    (snap) => {
-      tables = snap.docs.map((d) => ({
-        id: d.id,
-        data: d.data() as Record<string, unknown>,
-      }));
-      emit();
-    },
-    (err) => onError?.(err)
+    settledSinceQuery(db, PAID_TAKEAWAY_MINUTES),
+    (s) => { paid = s; emit(); },
+    onError
   );
+  // Paid takeaways age out even when nothing else changes
+  const timer = setInterval(emit, 60_000);
+  return () => {
+    clearInterval(timer);
+    unsubOpen();
+    unsubPaid();
+  };
+}
 
-  const unsubOrders = watchCollection(
+export function subscribeCloudFloor(
+  onData: (areas: FloorArea[], meta: { fromServer: boolean }) => void,
+  onTakeaways?: (orders: CloudOrder[]) => void,
+  onError?: (err: Error) => void,
+  onPaidTakeaways?: (orders: CloudOrder[]) => void
+): Unsubscribe | null {
+  if (!isFirebaseConfigured()) return null;
+  const db = getFirebaseDb();
+  if (!db) return null;
+
+  let areas: RawDoc[] | null = null;
+  let tables: RawDoc[] | null = null;
+  let orders: CloudOrder[] | null = null;
+  let fromServer = false;
+
+  // Wait for all three, so running tables never flash as free
+  const emit = () => {
+    if (areas && tables && orders) onData(buildAreas(areas, tables, orders), { fromServer });
+  };
+
+  const unsubAreas = watchCollection(db, "areas", (snap) => { areas = rawDocs(snap); emit(); }, onError);
+  const unsubTables = watchCollection(db, "tables", (snap) => { tables = rawDocs(snap); emit(); }, onError);
+  const unsubOrders = watchLiveOrders(
     db,
-    "orders",
-    (snap) => {
-      orders = snap.docs
-        .map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<CloudOrder, "id">),
-        }))
-        .filter((o) =>
-          ["OPEN", "KOT_SENT", "READY", "BILLED"].includes(o.status)
-        );
-      onTakeaways?.(
-        orders
-          .filter((o) => o.type === "TAKEAWAY")
-          .sort((a, b) => (a.orderNumber || 0) - (b.orderNumber || 0))
-      );
+    (live, server) => {
+      orders = live.filter((o) => OPEN_STATUSES.includes(o.status));
+      fromServer = server;
+      onTakeaways?.(orders.filter((o) => o.type === "TAKEAWAY").sort(byOrderNumber));
+      onPaidTakeaways?.(live.filter((o) => isLivePaidTakeaway(o)).sort(byOrderNumber));
       emit();
     },
-    (err) => onError?.(err)
+    onError
   );
 
   return () => {
@@ -421,54 +572,12 @@ export async function getCloudOrder(orderId: string): Promise<CloudOrder | null>
   return { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
 }
 
-export async function createCloudOrder(input: {
-  type: "DINE_IN" | "TAKEAWAY";
-  tableId?: string;
-  tableName?: string;
-  customerName?: string;
-  customerPhone?: string;
-  notes?: string;
-  discount?: number;
-  packagingFee?: number;
-  cashierName?: string;
-  items: Array<{
-    menuItemId: string;
-    variantId?: string;
-    name: string;
-    variantName?: string;
-    unitPrice: number;
-    quantity: number;
-    source?: string | null;
-    printKitchen?: boolean;
-  }>;
-  /** Dine-in pay settles without a kitchen ticket. */
-  sendKot?: boolean;
-}) {
-  const db = dbOrThrow();
-  if (input.type === "DINE_IN" && input.tableId) {
-    const openSnap = await getDocs(
-      query(oCol(db, "orders"), where("tableId", "==", input.tableId))
-    );
-    const taken = openSnap.docs.some((d) => {
-      const data = d.data();
-      return (
-        data.type === "DINE_IN" &&
-        ["OPEN", "KOT_SENT", "READY", "BILLED"].includes(String(data.status))
-      );
-    });
-    if (taken) throw new Error("This table already has an open order");
-  }
-  const orderNumber = await nextCounter("order");
-  const tokenNumber =
-    input.type === "TAKEAWAY"
-      ? await nextCounter(`token-${todayBusinessDate()}`)
-      : null;
-
-  const sendKot = input.sendKot !== false;
-  const items: CloudOrderItem[] = input.items.map((row, index) => {
+function toLines(rows: NewItem[], sendKot: boolean): CloudOrderItem[] {
+  const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  return rows.map((row, index) => {
     const quantity = Math.max(1, row.quantity || 1);
     return {
-      id: `item_${Date.now()}_${index}`,
+      id: `item_${stamp}_${index}`,
       menuItemId: row.menuItemId,
       source: row.source || null,
       variantId: row.variantId || null,
@@ -482,102 +591,139 @@ export async function createCloudOrder(input: {
       ready: false,
     };
   });
+}
 
-  const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-  const discount = input.discount || 0;
-  const packagingFee = input.type === "TAKEAWAY" ? input.packagingFee ?? 10 : 0;
-  const { taxAmount, total } = recomputeTotals({
-    subtotal,
-    discount,
-    packagingFee,
-  });
+/**
+ * Start an order. The number, the order and the claim on its table are saved
+ * together, so two devices can never open two bills on one table.
+ */
+export async function createCloudOrder(input: {
+  type: "DINE_IN" | "TAKEAWAY";
+  tableId?: string;
+  tableName?: string;
+  customerName?: string;
+  customerPhone?: string;
+  notes?: string;
+  discount?: number;
+  packagingFee?: number;
+  cashierName?: string;
+  items: NewItem[];
+  /** Dine-in pay settles without a kitchen ticket. */
+  sendKot?: boolean;
+}) {
+  const db = dbOrThrow();
+  const tableId = input.type === "DINE_IN" ? input.tableId || "" : "";
+  if (input.type === "DINE_IN" && !tableId) throw new Error("Select a table");
+  if (tableId) {
+    // Older app versions open bills without claiming the table
+    const open = await loadOpenCloudOrders();
+    if (open.some((o) => o.tableId === tableId && isOpenDineIn(o))) {
+      throw new Error("This table already has an open order");
+    }
+  }
 
+  const sendKot = input.sendKot !== false;
+  const items = toLines(input.items, sendKot);
   const id = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const order: CloudOrder = {
-    id,
-    orderNumber,
-    tokenNumber,
-    type: input.type,
-    status: sendKot ? "KOT_SENT" : "OPEN",
-    tableId: input.tableId || null,
-    tableName: input.tableName || null,
-    customerName: input.customerName || null,
-    customerPhone: input.customerPhone || null,
-    notes: input.notes || null,
-    subtotal,
-    discount,
-    taxAmount,
-    packagingFee,
-    total,
-    items,
-    createdAt: new Date().toISOString(),
-    updatedAt: Date.now(),
-    cashierName: input.cashierName || null,
-  };
+  const orderCounter = oDoc(db, "counters", "order");
+  const tokenCounter =
+    input.type === "TAKEAWAY" ? oDoc(db, "counters", `token-${todayBusinessDate()}`) : null;
+  const tableRef = tableId ? oDoc(db, "tables", tableId) : null;
 
-  await setDoc(oDoc(db, "orders", id), stripUndefined(order));
-  return order;
+  return runTransaction(db, async (tx) => {
+    const [counterSnap, tokenSnap, tableSnap] = await Promise.all([
+      tx.get(orderCounter),
+      tokenCounter ? tx.get(tokenCounter) : null,
+      tableRef ? tx.get(tableRef) : null,
+    ]);
+
+    let tableName = input.tableName || null;
+    let floor: string | null = null;
+    if (tableSnap) {
+      const table = tableSnap.data();
+      if (!table || table.active === false || !table.areaId) {
+        throw new Error("This table was removed from the layout");
+      }
+      const claimed = table.currentOrderId ? String(table.currentOrderId) : "";
+      const [areaSnap, claimedSnap] = await Promise.all([
+        tx.get(oDoc(db, "areas", String(table.areaId))),
+        claimed ? tx.get(oDoc(db, "orders", claimed)) : null,
+      ]);
+      const area = areaSnap.data();
+      if (!area || area.active === false) throw new Error("This table was removed from the layout");
+      const other = claimedSnap?.data();
+      if (other && other.tableId === tableId && isOpenDineIn(other)) {
+        throw new Error("This table already has an open order");
+      }
+      tableName = String(table.name || tableName || "");
+      floor = String(area.floor || OWN_SOURCE_ID);
+    }
+
+    const orderNumber = Number(counterSnap.data()?.value || 0) + 1;
+    const tokenNumber = tokenSnap ? Number(tokenSnap.data()?.value || 0) + 1 : null;
+    const order: CloudOrder = {
+      id,
+      orderNumber,
+      tokenNumber,
+      type: input.type,
+      status: sendKot ? "KOT_SENT" : "OPEN",
+      tableId: tableId || null,
+      tableName,
+      floor,
+      customerName: input.customerName || null,
+      customerPhone: input.customerPhone || null,
+      notes: input.notes || null,
+      ...recomputeTotals({
+        subtotal: sumLines(items),
+        discount: input.discount || 0,
+        packagingFee: input.type === "TAKEAWAY" ? input.packagingFee ?? 10 : 0,
+      }),
+      items,
+      createdAt: new Date().toISOString(),
+      updatedAt: Date.now(),
+      cashierName: input.cashierName || null,
+    };
+
+    tx.set(orderCounter, { value: orderNumber, updatedAt: Date.now() }, { merge: true });
+    if (tokenCounter) {
+      tx.set(tokenCounter, { value: tokenNumber, updatedAt: Date.now() }, { merge: true });
+    }
+    if (tableRef) tx.update(tableRef, { currentOrderId: id, status: "FREE" });
+    tx.set(oDoc(db, "orders", id), stripUndefined(order));
+    return order;
+  });
 }
 
 export async function addItemsToCloudOrder(
   orderId: string,
-  newItems: Array<{
-    menuItemId: string;
-    variantId?: string;
-    name: string;
-    variantName?: string;
-    unitPrice: number;
-    quantity: number;
-    source?: string | null;
-    printKitchen?: boolean;
-  }>,
+  newItems: NewItem[],
   packagingFee?: number,
-  sendKot = true
+  newDiscount?: number,
+  sendKot = true,
+  customer?: { name?: string; phone?: string }
 ) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);
+  const extras = toLines(newItems, sendKot);
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new Error("Order not found");
-    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
-    if (["SETTLED", "CANCELLED", "DELETED"].includes(order.status)) {
-      throw new Error("Order not editable");
+    const order = toOrder(snap);
+    if (!OPEN_STATUSES.includes(order.status)) {
+      throw new Error("This bill is already closed");
     }
 
-    const extras: CloudOrderItem[] = newItems.map((row, index) => {
-      const quantity = Math.max(1, row.quantity || 1);
-      return {
-        id: `item_${Date.now()}_${index}`,
-        menuItemId: row.menuItemId,
-        source: row.source || null,
-        variantId: row.variantId || null,
-        name: row.name,
-        variantName: row.variantName || null,
-        unitPrice: row.unitPrice,
-        quantity,
-        lineTotal: Number((row.unitPrice * quantity).toFixed(2)),
-        kotSent: sendKot,
-        printKitchen: row.printKitchen !== false,
-        ready: false,
-      };
-    });
-
     const items = [...(order.items || []), ...extras];
-    const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-    const packaging = packagingFee ?? (order.packagingFee || 0);
-    const { taxAmount, total } = recomputeTotals({
-      subtotal,
-      discount: order.discount || 0,
-      packagingFee: packaging,
-    });
-
     const updated: CloudOrder = {
       ...order,
+      customerName: customer?.name?.trim() || order.customerName || null,
+      customerPhone: customer?.phone?.trim() || order.customerPhone || null,
       items,
-      subtotal,
-      taxAmount,
-      packagingFee: packaging,
-      total,
+      ...recomputeTotals({
+        subtotal: sumLines(items),
+        discount: newDiscount ?? (order.discount || 0),
+        packagingFee: packagingFee ?? (order.packagingFee || 0),
+      }),
       status: sendKot ? "KOT_SENT" : order.status,
       updatedAt: Date.now(),
     };
@@ -592,8 +738,8 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new Error("Order not found");
-    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
-    if (["SETTLED", "CANCELLED", "DELETED"].includes(order.status)) {
+    const order = toOrder(snap);
+    if (!OPEN_STATUSES.includes(order.status)) {
       throw new Error("This bill is already closed");
     }
     const items = (order.items || []).filter((i) => i.id !== itemId);
@@ -605,27 +751,27 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
           ...order,
           items: [],
           subtotal: 0,
+          discount: 0,
           taxAmount: 0,
           total: 0,
           status: "CANCELLED",
+          cancelledAt: new Date().toISOString(),
           updatedAt: Date.now(),
         })
       );
       return { cleared: true as const, order: null };
     }
 
-    const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-    const { taxAmount, total } = recomputeTotals({
-      subtotal,
-      discount: order.discount || 0,
-      packagingFee: order.packagingFee || 0,
-    });
     const updated = {
       ...order,
       items,
-      subtotal,
-      taxAmount,
-      total,
+      ...recomputeTotals({
+        subtotal: sumLines(items),
+        discount: order.discount || 0,
+        packagingFee: order.packagingFee || 0,
+      }),
+      // Removing the last item still cooking leaves the order ready
+      status: order.status === "KOT_SENT" && allKitchenReady({ items }) ? "READY" : order.status,
       updatedAt: Date.now(),
     };
     tx.set(ref, stripUndefined(updated));
@@ -633,17 +779,10 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
   });
 }
 
-const OPEN_STATUSES = ["OPEN", "KOT_SENT", "READY", "BILLED"];
-
-function isOpenDineIn(order: { type?: unknown; status?: unknown }) {
-  return order.type === "DINE_IN" && OPEN_STATUSES.includes(String(order.status));
-}
-
 /**
  * Move a running order to a free table on the same floor. Items, status and
  * `updatedAt` stay as they are, so the kitchen keeps its place in the queue
  * and no ticket is printed again.
- * Keep in sync with src/lib/cloud/pos.ts.
  */
 export async function shiftCloudOrder(
   orderId: string,
@@ -655,22 +794,22 @@ export async function shiftCloudOrder(
 
   const takenMessage = (name: string) => `${name || "That table"} was just taken. Pick another table.`;
   // Transactions cannot run queries, so look for a running order first
-  const targetSnap = await getDocsFromServer(
-    query(oCol(db, "orders"), where("tableId", "==", toTableId))
+  const taken = (await loadOpenCloudOrders()).find(
+    (o) => o.tableId === toTableId && isOpenDineIn(o)
   );
-  const taken = targetSnap.docs.find((d) => isOpenDineIn(d.data()));
-  if (taken) throw new Error(takenMessage(String(taken.data().tableName || "")));
+  if (taken) throw new Error(takenMessage(String(taken.tableName || "")));
 
   const ref = oDoc(db, "orders", orderId);
+  const fromRef = oDoc(db, "tables", fromTableId);
   const toRef = oDoc(db, "tables", toTableId);
   return runTransaction(db, async (tx) => {
     const [snap, fromSnap, toSnap] = await Promise.all([
       tx.get(ref),
-      tx.get(oDoc(db, "tables", fromTableId)),
+      tx.get(fromRef),
       tx.get(toRef),
     ]);
     if (!snap.exists()) throw new Error("Order not found");
-    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
+    const order = toOrder(snap);
     if (!isOpenDineIn(order)) throw new Error("This bill is already closed");
     if (order.tableId !== fromTableId) {
       throw new Error(`This order was already shifted to ${order.tableName || "another table"}`);
@@ -681,7 +820,6 @@ export async function shiftCloudOrder(
       throw new Error("That table is no longer available");
     }
     const targetName = String(target.name || "");
-    if (String(target.status || "FREE") !== "FREE") throw new Error(takenMessage(targetName));
 
     const fromAreaId = String(fromSnap.data()?.areaId || "");
     const [fromArea, toArea] = await Promise.all([
@@ -691,7 +829,7 @@ export async function shiftCloudOrder(
     if (!toArea.exists() || toArea.data().active === false) {
       throw new Error("That table is no longer available");
     }
-    const fromFloor = String(fromArea?.data()?.floor || OWN_SOURCE_ID);
+    const fromFloor = String(fromArea?.data()?.floor || order.floor || OWN_SOURCE_ID);
     const toFloor = String(toArea.data().floor || OWN_SOURCE_ID);
     if (fromFloor !== toFloor) {
       throw new Error("Orders cannot shift between Sama Mandi and Sama Palace tables");
@@ -708,7 +846,10 @@ export async function shiftCloudOrder(
     }
 
     tx.update(ref, { tableId: toTableId, tableName: targetName });
-    tx.set(toRef, { currentOrderId: orderId }, { merge: true });
+    tx.update(toRef, { currentOrderId: orderId, status: "FREE" });
+    if (fromSnap.data()?.currentOrderId === orderId) {
+      tx.update(fromRef, { currentOrderId: null, status: "FREE" });
+    }
     return { ...order, tableId: toTableId, tableName: targetName };
   });
 }
@@ -717,33 +858,37 @@ export async function settleCloudOrder(
   orderId: string,
   payMethod: string,
   packagingFee?: number,
+  newDiscount?: number,
   billPrinted = false,
-  customer?: { name?: string; phone?: string }
+  customer?: { name?: string; phone?: string },
+  /** Lines the cashier saw. If another device changed them, nothing is settled. */
+  seenItemIds?: string[]
 ) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new Error("Order not found");
-    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
-    if (!["OPEN", "KOT_SENT", "READY", "BILLED"].includes(order.status)) {
+    const order = toOrder(snap);
+    if (!OPEN_STATUSES.includes(order.status)) {
       throw new Error("This bill is already settled");
     }
-    const subtotal = (order.items || []).reduce((s, i) => s + i.lineTotal, 0);
-    const packaging = packagingFee ?? (order.packagingFee || 0);
-    const { taxAmount, total } = recomputeTotals({
-      subtotal,
-      discount: order.discount || 0,
-      packagingFee: packaging,
-    });
+    const items = order.items || [];
+    if (seenItemIds) {
+      const seen = new Set(seenItemIds);
+      if (items.length !== seen.size || items.some((i) => !seen.has(i.id))) {
+        throw new Error("This bill was just changed on another device. Check the total and pay again");
+      }
+    }
     const updated = {
       ...order,
       customerName: customer?.name?.trim() || order.customerName || null,
       customerPhone: customer?.phone?.trim() || order.customerPhone || null,
-      subtotal,
-      taxAmount,
-      packagingFee: packaging,
-      total,
+      ...recomputeTotals({
+        subtotal: sumLines(items),
+        discount: newDiscount ?? (order.discount || 0),
+        packagingFee: packagingFee ?? (order.packagingFee || 0),
+      }),
       status: "SETTLED",
       payMethod,
       billPrinted,
@@ -752,6 +897,17 @@ export async function settleCloudOrder(
     };
     tx.set(ref, stripUndefined(updated));
     return updated;
+  });
+}
+
+/** Take a paid takeaway off the live list on every device. */
+export async function handOverCloudTakeaway(orderId: string) {
+  const db = dbOrThrow();
+  const ref = oDoc(db, "orders", orderId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Order not found");
+    tx.update(ref, { handedOverAt: new Date().toISOString() });
   });
 }
 

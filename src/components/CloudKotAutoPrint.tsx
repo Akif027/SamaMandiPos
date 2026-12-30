@@ -3,13 +3,14 @@
 import { useEffect, useRef } from "react";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import {
-  subscribeKitchenOrders,
+  subscribeOpenKitchenOrders,
   subscribeSettledOrders,
   type CloudOrder,
 } from "@/lib/cloud/pos";
 import { kitchenTicketHtml, printHtml } from "@/lib/print";
 import { buildKitchenTicket } from "@/lib/escpos";
 import {
+  isFirstPrintSession,
   loadKotPrintedSeen,
   markKotItemsPrinted,
   saveKotPrintedSeen,
@@ -23,15 +24,20 @@ function notify(message: string, kind: "ok" | "bad" = "bad") {
   );
 }
 
+// Shared across pages. Each page mounts its own copy, and a ticket being
+// printed while the cashier changes page must not print twice or get lost.
+const queueRef = { current: [] as CloudOrder[] };
+const printingRef = { current: false };
+let settledBaselined = false;
+let firstSession: boolean | null = null;
+
 /**
  * Print kitchen tickets for new Firebase KOT items (phone + PC).
  * Skips only orders that were already open before this session started.
  */
 export function CloudKotAutoPrint() {
   const readyRef = useRef(false);
-  const bootAtRef = useRef(Date.now());
-  const printingRef = useRef(false);
-  const queueRef = useRef<CloudOrder[]>([]);
+  const bootAtRef = useRef(0);
   const outletRef = useRef({
     name: "Sama Mandi",
     address: "",
@@ -49,6 +55,8 @@ export function CloudKotAutoPrint() {
     if (!bridge?.isDesktop) return;
 
     bootAtRef.current = Date.now();
+    readyRef.current = false;
+    firstSession ??= isFirstPrintSession("kot");
 
     const loadSettings = () => fetch("/api/settings")
       .then((r) => r.json())
@@ -191,13 +199,13 @@ export function CloudKotAutoPrint() {
       }
     }
 
-    const unsub = subscribeKitchenOrders((orders, meta) => {
+    const unsub = subscribeOpenKitchenOrders((orders, meta) => {
       if (!meta.fromServer) return;
       if (!readyRef.current) {
         // First launch marks old kitchen tickets seen. Later reconnects
         // print only tickets this PC has not printed yet.
-        const seen = loadKotPrintedSeen();
-        enqueueNew(orders, seen.size === 0);
+        enqueueNew(orders, !!firstSession);
+        firstSession = false;
         readyRef.current = true;
         setTimeout(() => void drainQueue(), 400);
         return;
@@ -208,21 +216,21 @@ export function CloudKotAutoPrint() {
     });
 
     // Takeaway pay can settle before the kitchen list is seen. Print those tickets too.
-    const takeawayReadyRef = { current: false };
     const unsubSettled = subscribeSettledOrders((orders, meta) => {
-      if (!meta.fromServer || !readyRef.current) return;
+      if (!meta.fromServer) return;
       const takeaway = orders.filter((order) => order.type === "TAKEAWAY");
-      if (!takeawayReadyRef.current) {
+      if (!settledBaselined) {
+        // Once per app start. Changing page later must not skip a new ticket.
+        settledBaselined = true;
         const seen = loadKotPrintedSeen();
         for (const order of takeaway) {
           for (const item of order.items || []) seen.add(`${order.id}:${item.id}`);
         }
         saveKotPrintedSeen(seen);
-        takeawayReadyRef.current = true;
         return;
       }
       enqueueNew(takeaway, false);
-      setTimeout(() => void drainQueue(), 500);
+      if (queueRef.current.length) setTimeout(() => void drainQueue(), 500);
     });
 
     return () => {

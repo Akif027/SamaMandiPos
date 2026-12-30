@@ -4,11 +4,14 @@ import { useCallback, useEffect, useState } from "react";
 import { formatCurrency } from "@/lib/utils";
 import { getSource, OWN_SOURCE_ID, SOURCES } from "@/lib/sources";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
+import { uploadCloudMenu } from "@/lib/cloud/pos";
+import { cloudError } from "@/lib/cloud/core";
 import {
   archiveCloudMenuItem,
-  saveCloudMenuItem,
-  uploadCloudMenu,
-} from "@/lib/cloud/pos";
+  createCloudMenuItem,
+  subscribeCloudMenu,
+  updateCloudMenuItem,
+} from "@/lib/cloud/menu";
 import { SourceTag } from "@/components/SourceTag";
 import { CloudUpload, Plus, Trash2, RefreshCw } from "lucide-react";
 
@@ -252,28 +255,63 @@ type Category = {
   items: MenuItem[];
 };
 
-/**
- * Send a menu change to Firebase, which the POS and phones read from.
- * Returns a note for the user when it did not go through. Firestore writes wait
- * forever while offline, hence the timeout.
- */
-async function syncToCloud(write: () => Promise<void>) {
-  if (!isFirebaseConfigured()) return "";
-  try {
-    await Promise.race([
-      write(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Firebase timed out")), 8000)
-      ),
-    ]);
-    return "";
-  } catch {
-    return " — but Firebase was not updated, so the POS and phones may not show it. Check internet, then press Save to Firebase";
+const useCloud = isFirebaseConfigured();
+
+type Size = { name: string; priceDelta: number };
+type MenuChange =
+  | {
+      action: "create";
+      name: string;
+      categoryId: string;
+      basePrice: number;
+      description: string;
+      isFavorite: boolean;
+      source: string;
+      variants: Size[];
+    }
+  | {
+      action: "update";
+      id: string;
+      basePrice?: number;
+      variants?: Size[];
+      source?: string;
+      printKitchen?: boolean;
+      available?: boolean;
+    }
+  | { action: "delete"; id: string };
+
+/** Save one change: straight to Firebase when it is set up, else on this PC. */
+async function saveMenuChange(change: MenuChange) {
+  if (useCloud) {
+    if (change.action === "create") {
+      await createCloudMenuItem(change);
+    } else if (change.action === "delete") {
+      await archiveCloudMenuItem(change.id);
+    } else {
+      const { id, basePrice, variants, source, printKitchen, available } = change;
+      const patch = Object.fromEntries(
+        Object.entries({ basePrice, variants, source, printKitchen, available }).filter(
+          ([, v]) => v !== undefined
+        )
+      );
+      await updateCloudMenuItem(id, patch);
+    }
+    return;
+  }
+  const res = await fetch("/api/menu", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || "Could not save the menu");
   }
 }
 
 export function MenuEditor() {
   const [categories, setCategories] = useState<Category[]>([]);
+  const [cloudLoaded, setCloudLoaded] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({
@@ -303,17 +341,12 @@ export function MenuEditor() {
     basePrice: "",
   }));
 
-  const load = useCallback(async () => {
-    const res = await fetch("/api/menu?all=1");
-    if (!res.ok) {
-      setMessage("Could not load the menu");
-      return;
-    }
-    const data = await res.json();
-    setCategories(data.categories || []);
+  const show = useCallback((next: Category[]) => {
+    setCategories(next);
     setForm((f) => {
-      const categoryId = f.categoryId || data.categories?.[0]?.id || "";
-      const category = (data.categories || []).find((c: Category) => c.id === categoryId);
+      const kept = next.some((c) => c.id === f.categoryId);
+      const categoryId = kept ? f.categoryId : next[0]?.id || "";
+      const category = next.find((c) => c.id === categoryId);
       const mandiPieces = /^(Chicken|Mutton) Mandi$/i.test(category?.name || "");
       return {
         ...f,
@@ -323,32 +356,72 @@ export function MenuEditor() {
     });
   }, []);
 
+  const load = useCallback(async () => {
+    // With Firebase the live listener below keeps the list current
+    if (useCloud) return;
+    const res = await fetch("/api/menu?all=1");
+    if (!res.ok) {
+      setMessage("Could not load the menu");
+      return;
+    }
+    const data = await res.json();
+    show(data.categories || []);
+  }, [show]);
+
   useEffect(() => {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!useCloud) return;
+    const unsub = subscribeCloudMenu(
+      (cats) => {
+        show(
+          cats.map((c) => ({
+            ...c,
+            items: c.items.map((item) => ({ ...item, source: item.source || OWN_SOURCE_ID })),
+          }))
+        );
+        setCloudLoaded(true);
+      },
+      (err) => setMessage(`Could not load the menu from Firebase: ${err.message}`),
+      true
+    );
+    return () => unsub?.();
+  }, [show]);
+
+  async function save(change: MenuChange, done: string) {
+    setBusy(true);
+    try {
+      await saveMenuChange(change);
+      setMessage(done);
+      await load();
+      return true;
+    } catch (error) {
+      setMessage(cloudError(error, "Could not save the menu"));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** First-time setup only, when Firebase has no menu. */
   async function saveToFirebase() {
     setBusy(true);
     setMessage("Saving menu to Firebase…");
     try {
       const res = await fetch("/api/menu?all=1");
       const data = (await res.json()) as { categories: Category[] };
-      const failed = await syncToCloud(() =>
-        uploadCloudMenu(
-          data.categories.map((c, ci) => ({
-            ...c,
-            sortOrder: ci + 1,
-            items: c.items.map((item, i) => ({ ...item, sortOrder: i + 1 })),
-          }))
-        )
+      await uploadCloudMenu(
+        data.categories.map((c, ci) => ({
+          ...c,
+          sortOrder: ci + 1,
+          items: c.items.map((item, i) => ({ ...item, sortOrder: i + 1 })),
+        }))
       );
-      setMessage(
-        failed
-          ? "Menu was NOT saved to Firebase. Check internet and press Save to Firebase again"
-          : "Menu saved to Firebase. Open the POS page to see the changes"
-      );
-    } catch {
-      setMessage("Could not read the menu. Please try again");
+      setMessage("Menu saved to Firebase");
+    } catch (error) {
+      setMessage(cloudError(error, "Menu was not saved to Firebase. Please try again"));
     } finally {
       setBusy(false);
     }
@@ -364,49 +437,34 @@ export function MenuEditor() {
       setMessage(sizes);
       return;
     }
-    setBusy(true);
     setMessage("");
-    try {
-      const res = await fetch("/api/menu", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "create",
-          name: form.name,
-          categoryId: form.categoryId,
-          basePrice: sizes.basePrice,
-          description: form.description,
-          isFavorite: form.isFavorite,
-          source: form.source,
-          variants: sizes.variants,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setMessage(data.error || "Could not add item");
-        return;
-      }
-      const note = await syncToCloud(() => saveCloudMenuItem(data.item));
-      setMessage(
-        `Added "${data.item.name}" (${getSource(data.item.source).name})${note}`
-      );
-      setForm((f) => ({
-        ...f,
-        name: "",
-        basePrice: "",
-        description: "",
-        isFavorite: false,
-        pieces: blankPieces() as Array<{ name: string; on: boolean; price: string }>,
-        half: false,
-        full: false,
-        family: false,
-        fullPrice: "",
-        familyPrice: "",
-      }));
-      await load();
-    } finally {
-      setBusy(false);
-    }
+    const ok = await save(
+      {
+        action: "create",
+        name: form.name,
+        categoryId: form.categoryId,
+        basePrice: sizes.basePrice,
+        description: form.description,
+        isFavorite: form.isFavorite,
+        source: form.source,
+        variants: sizes.variants,
+      },
+      `Added "${form.name.trim()}" (${getSource(form.source).name})`
+    );
+    if (!ok) return;
+    setForm((f) => ({
+      ...f,
+      name: "",
+      basePrice: "",
+      description: "",
+      isFavorite: false,
+      pieces: blankPieces() as Array<{ name: string; on: boolean; price: string }>,
+      half: false,
+      full: false,
+      family: false,
+      fullPrice: "",
+      familyPrice: "",
+    }));
   }
 
   async function saveSizes(item: MenuItem) {
@@ -415,115 +473,38 @@ export function MenuEditor() {
       setMessage(sizes);
       return;
     }
-    setBusy(true);
-    try {
-      const res = await fetch("/api/menu", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update",
-          id: item.id,
-          basePrice: sizes.basePrice,
-          variants: sizes.variants,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setMessage(data.error || "Could not save sizes");
-        return;
-      }
-      const note = await syncToCloud(() => saveCloudMenuItem(data.item));
-      setMessage(`Saved sizes for "${item.name}"${note}`);
-      setEditingId("");
-      await load();
-    } finally {
-      setBusy(false);
-    }
+    const ok = await save(
+      { action: "update", id: item.id, basePrice: sizes.basePrice, variants: sizes.variants },
+      `Saved sizes for "${item.name}"`
+    );
+    if (ok) setEditingId("");
   }
 
   async function removeItem(id: string, name: string) {
     if (!confirm(`Delete "${name}" from menu? It will be removed from the list.`)) return;
-    const res = await fetch("/api/menu", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "delete", id }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setMessage(data.error || "Could not delete");
-      return;
-    }
-    const note = await syncToCloud(() => archiveCloudMenuItem(id));
-    setMessage(`Deleted "${name}"${note}`);
-    // Drop from UI immediately
-    setCategories((prev) =>
-      prev.map((c) => ({
-        ...c,
-        items: c.items.filter((i) => i.id !== id),
-      }))
-    );
-    await load();
+    await save({ action: "delete", id }, `Deleted "${name}"`);
   }
 
   async function changeSource(item: MenuItem, source: string) {
-    const res = await fetch("/api/menu", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "update", id: item.id, source }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setMessage(data.error || "Could not change outlet");
-      return;
-    }
-    const note = await syncToCloud(() => saveCloudMenuItem(data.item));
-    setMessage(`"${item.name}" is now ${getSource(source).name}${note}`);
-    await load();
+    await save(
+      { action: "update", id: item.id, source },
+      `"${item.name}" is now ${getSource(source).name}`
+    );
   }
 
   async function togglePrint(item: MenuItem) {
     const printKitchen = item.printKitchen === false;
-    const res = await fetch("/api/menu", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "update",
-        id: item.id,
-        printKitchen,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setMessage(data.error || "Could not update print");
-      return;
-    }
-    const note = await syncToCloud(() => saveCloudMenuItem(data.item));
-    setMessage(
-      `"${item.name}" ${printKitchen ? "will print on the kitchen ticket" : "will stay off the kitchen ticket"}${note}`
+    await save(
+      { action: "update", id: item.id, printKitchen },
+      `"${item.name}" ${printKitchen ? "will print on the kitchen ticket" : "will stay off the kitchen ticket"}`
     );
-    await load();
   }
 
   async function toggleAvailable(item: MenuItem) {
-    const res = await fetch("/api/menu", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "update",
-        id: item.id,
-        available: !item.available,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setMessage(data.error || "Could not update item");
-      return;
-    }
-    const note = await syncToCloud(() => saveCloudMenuItem(data.item));
-    setMessage(
-      `"${item.name}" is now ${data.item.available ? "shown" : "hidden"}${note}`
+    await save(
+      { action: "update", id: item.id, available: !item.available },
+      `"${item.name}" is now ${item.available ? "hidden" : "shown"}`
     );
-    await load();
   }
 
   return (
@@ -533,18 +514,22 @@ export function MenuEditor() {
         <div>
           <h1 className="text-2xl font-bold">Menu Editor</h1>
           <p className="text-sm text-[var(--muted)]">
-            Add or remove items shown on the POS (Owner / Manager)
+            {useCloud
+              ? "Add or remove items. Changes reach every PC and phone straight away"
+              : "Add or remove items shown on the POS (Owner / Manager)"}
           </p>
         </div>
         <div className="flex gap-2">
-          <button
-            onClick={() => void load()}
-            className="touch-btn flex items-center gap-2 border border-[var(--line)] bg-white px-4"
-          >
-            <RefreshCw size={16} />
-            Refresh
-          </button>
-          {isFirebaseConfigured() && (
+          {!useCloud && (
+            <button
+              onClick={() => void load()}
+              className="touch-btn flex items-center gap-2 border border-[var(--line)] bg-white px-4"
+            >
+              <RefreshCw size={16} />
+              Refresh
+            </button>
+          )}
+          {useCloud && cloudLoaded && !categories.some((c) => c.items.length) && (
             <button
               disabled={busy}
               onClick={() => void saveToFirebase()}
@@ -657,6 +642,11 @@ export function MenuEditor() {
       </div>
 
       <div className="space-y-4">
+        {useCloud && !cloudLoaded && (
+          <div className="card-surface p-4 text-sm text-[var(--muted)]">
+            Loading menu from Firebase…
+          </div>
+        )}
         {categories.map((cat) => (
           <div key={cat.id} className="card-surface overflow-hidden">
             <div className="border-b border-[var(--line)] bg-[#f8faf9] px-4 py-3 font-bold">

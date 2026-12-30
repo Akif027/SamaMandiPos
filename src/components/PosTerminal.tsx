@@ -11,13 +11,15 @@ import { isFirebaseConfigured } from "@/lib/firebase/client";
 import {
   addItemsToCloudOrder,
   createCloudOrder,
-  loadCloudMenu,
   removeCloudOrderItem,
   settleCloudOrder,
   shiftCloudOrder,
   subscribeCloudFloor,
   type CloudOrder,
 } from "@/lib/cloud/pos";
+import { subscribeCloudMenu } from "@/lib/cloud/menu";
+import { cloudError } from "@/lib/cloud/core";
+import { LiveTakeaways } from "@/components/LiveTakeaways";
 import { SourceTag } from "@/components/SourceTag";
 import { ReprintBills } from "@/components/ReprintBills";
 import { needsKitchenPrint } from "@/lib/kitchenPrint";
@@ -142,6 +144,13 @@ export function PosTerminal({
   const [categories, setCategories] = useState<Category[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
   const [takeaways, setTakeaways] = useState<CloudOrder[]>([]);
+  const [paidTakeaways, setPaidTakeaways] = useState<CloudOrder[]>([]);
+  const [offline, setOffline] = useState(false);
+  const savedPackagingRef = useRef("");
+  // Takeaway last seen in the live list, so its absence means it was closed
+  const seenTakeawayRef = useRef("");
+  // Blocks a second tap before the buttons re-render as disabled
+  const sendingRef = useRef(false);
   const [categoryId, setCategoryId] = useState<string>("favorites");
   const [search, setSearch] = useState("");
   const [selectedTable, setSelectedTable] = useState<Table | null>(null);
@@ -201,13 +210,6 @@ export function PosTerminal({
     setDefaultPackaging(s.takeawayPackagingFee || "10");
   }, []);
 
-  const loadLocalMenuOnly = useCallback(async () => {
-    const menuRes = await fetch("/api/menu");
-    const menu = await menuRes.json();
-    setCategories(menu.categories || []);
-    await loadSettings();
-  }, [loadSettings]);
-
   const loadLocal = useCallback(async () => {
     const [menuRes, tableRes, orderRes] = await Promise.all([
       fetch("/api/menu"),
@@ -236,14 +238,13 @@ export function PosTerminal({
     }
 
     let alive = true;
-    const loadMenu = () =>
-      loadCloudMenu()
-        .then((cats) => {
+    const reloadSettings = () => void loadSettings();
+    window.addEventListener("sama-header-synced", reloadSettings);
+    // A live listener, so price changes arrive at once without re-reading
+    // the whole menu every few seconds
+    const unsubMenu = subscribeCloudMenu(
+      (cats) => {
           if (!alive) return;
-          if (!cats.length) {
-            setTimeout(() => void loadMenu(), 3000);
-            return;
-          }
           setCategories(
             cats.map((c) => ({
               id: c.id,
@@ -262,21 +263,18 @@ export function PosTerminal({
               })),
             }))
           );
-        })
-        .catch(() => {
-          // Keep whatever menu is already on screen and try again shortly
-          if (alive) setTimeout(() => void loadMenu(), 3000);
-        });
-    void loadMenu();
-    const onOnline = () => void loadMenu();
-    window.addEventListener("online", onOnline);
-    const menuTimer = setInterval(() => void loadMenu(), 20000);
+      },
+      (err) => {
+        if (alive) setSyncError(err.message || "Could not load the menu");
+      }
+    );
 
     const unsub = subscribeCloudFloor(
-      (nextAreas) => {
+      (nextAreas, meta) => {
         if (!alive) return;
         setSyncError("");
-        setLastSyncAt(Date.now());
+        setOffline(!meta.fromServer);
+        if (meta.fromServer) setLastSyncAt(Date.now());
         setAreas(nextAreas as Area[]);
         // The open order was shifted to another table — keep it open there
         const open = openOrderRef.current;
@@ -306,16 +304,19 @@ export function PosTerminal({
       (err) => {
         if (!alive) return;
         setSyncError(err.message || "Firebase floor sync failed");
+      },
+      (orders) => {
+        if (alive) setPaidTakeaways(orders);
       }
     );
 
     return () => {
       alive = false;
-      window.removeEventListener("online", onOnline);
-      clearInterval(menuTimer);
+      window.removeEventListener("sama-header-synced", reloadSettings);
+      unsubMenu?.();
       unsub?.();
     };
-  }, [loadLocal, loadLocalMenuOnly, loadSettings]);
+  }, [loadLocal, loadSettings]);
 
   const selectedTableId = selectedTable?.id;
   useEffect(() => {
@@ -327,7 +328,8 @@ export function PosTerminal({
 
   // Keep open order cart in sync when Firebase pushes table/order changes
   useEffect(() => {
-    if (!useCloud || screen !== "order" || !selectedTable) return;
+    // While this PC is saving, the result of that save updates the cart
+    if (!useCloud || screen !== "order" || !selectedTable || busy) return;
     const running = selectedTable.orders?.[0];
     if (!running) {
       if (activeOrderId) {
@@ -336,6 +338,10 @@ export function PosTerminal({
         setActiveOrderId(null);
         setActiveOrderMeta(null);
         setCart(pending);
+        setDiscount(0);
+        savedDiscountRef.current = "";
+        setPayOpen(false);
+        showToast(`The bill on ${selectedTable.name} was closed on another device`);
       }
       return;
     }
@@ -354,7 +360,41 @@ export function PosTerminal({
       return [...linesFromOrderItems(running.items || []), ...pending];
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [useCloud, screen, selectedTable, areas]);
+  }, [useCloud, screen, selectedTable, areas, busy]);
+
+  // Same for an open takeaway
+  useEffect(() => {
+    if (!useCloud || screen !== "order" || mode !== "TAKEAWAY" || !activeOrderId || busy) return;
+    const live = takeaways.find((o) => o.id === activeOrderId);
+    if (!live) {
+      // A takeaway created a moment ago may not have reached the list yet
+      if (seenTakeawayRef.current !== activeOrderId) return;
+      seenTakeawayRef.current = "";
+      setActiveOrderId(null);
+      setActiveOrderMeta(null);
+      setCart((prev) => prev.filter((l) => !l.sent));
+      setDiscount(0);
+      savedDiscountRef.current = "";
+      setPayOpen(false);
+      showToast("This takeaway was closed on another device");
+      return;
+    }
+    seenTakeawayRef.current = live.id;
+    const savedDiscount = `${live.id}:${live.discount || 0}`;
+    if (savedDiscountRef.current !== savedDiscount) {
+      savedDiscountRef.current = savedDiscount;
+      setDiscount(live.discount || 0);
+    }
+    const savedPackaging = `${live.id}:${live.packagingFee || 0}`;
+    if (savedPackagingRef.current !== savedPackaging) {
+      savedPackagingRef.current = savedPackaging;
+      setPackagingInput(String(live.packagingFee || 0));
+    }
+    setCart((prev) => [
+      ...linesFromOrderItems(live.items || []),
+      ...prev.filter((l) => !l.sent),
+    ]);
+  }, [screen, mode, activeOrderId, takeaways, busy]);
   const floorAreas = useMemo(
     () => areas.filter((a) => (a.floor || OWN_SOURCE_ID) === floor),
     [areas, floor]
@@ -383,13 +423,14 @@ export function PosTerminal({
       c.items.map((i) => ({ ...i, categoryId: c.id }))
     );
     return all.filter((i) => {
-      const inCat =
+      // A search looks through every category, the same as on the phone
+      const q = search.trim().toLowerCase();
+      if (q) return i.name.toLowerCase().includes(q);
+      return (
         categoryId === "all" ||
         (categoryId === "favorites" && i.isFavorite) ||
-        i.categoryId === categoryId;
-      const q = search.trim().toLowerCase();
-      const inSearch = !q || i.name.toLowerCase().includes(q);
-      return inCat && inSearch;
+        i.categoryId === categoryId
+      );
     });
   }, [categories, categoryId, search]);
 
@@ -441,6 +482,7 @@ export function PosTerminal({
     setDiscount(order.discount || 0);
     savedDiscountRef.current = `${order.id}:${order.discount || 0}`;
     setPackagingInput(String(order.packagingFee ?? 0));
+    savedPackagingRef.current = `${order.id}:${order.packagingFee || 0}`;
     setCart(linesFromOrderItems(order.items || []));
   }
 
@@ -476,6 +518,7 @@ export function PosTerminal({
     setCustomerPhone(order.customerPhone || "");
     setSearch("");
     setCategoryId(startCategory);
+    seenTakeawayRef.current = order.id;
     applyOrderToCart(order);
     setScreen("order");
   }
@@ -638,6 +681,8 @@ export function PosTerminal({
       setCart([...linesFromOrderItems(data.order.items || []), ...pending]);
       showToast("Item removed");
       await loadLocal();
+    } catch (error) {
+      showToast(cloudError(error, "Could not remove item"));
     } finally {
       setBusy(false);
     }
@@ -770,6 +815,7 @@ export function PosTerminal({
   }
 
   async function placeAndMaybePay(settleNow: boolean) {
+    if (sendingRef.current) return;
     const toSend = pendingLines;
     if (!toSend.length && !activeOrderId) {
       showToast("Add items first");
@@ -786,11 +832,24 @@ export function PosTerminal({
       return;
     }
 
+    sendingRef.current = true;
     setBusy(true);
     try {
       // ---- Firebase live path (phone + PC share same data) ----
       if (useCloud) {
         let order = null as Awaited<ReturnType<typeof createCloudOrder>> | null;
+        const customer = { name: customerName, phone: customerPhone };
+        // What the cashier saw, so items added elsewhere meanwhile are not charged unseen
+        let seenIds = sentLines.map((l) => l.orderItemId || "");
+        // Saved items leave the unsent list at once, so a retry never adds them twice
+        const keepSaved = (saved: CloudOrder) => {
+          applyOrderToCart(saved);
+          if (mode === "DINE_IN") {
+            setSelectedTable((current) =>
+              current ? { ...current, status: "OCCUPIED", orders: [saved] } : current
+            );
+          }
+        };
 
         if (activeOrderId && toSend.length) {
           const added = await addItemsToCloudOrder(
@@ -807,9 +866,12 @@ export function PosTerminal({
             })),
             packaging,
             discount,
-            !settleNow || mode === "TAKEAWAY"
+            !settleNow || mode === "TAKEAWAY",
+            customer
           );
           order = added.order;
+          seenIds = [...seenIds, ...added.added.map((i) => i.id)];
+          keepSaved(order);
           // Pay prints the bill only. Kitchen ticket is for the KOT button, or takeaway.
           if (!settleNow || mode === "TAKEAWAY") {
             await printKitchen(
@@ -846,6 +908,8 @@ export function PosTerminal({
             })),
             sendKot: !settleNow || mode === "TAKEAWAY",
           });
+          seenIds = order.items.map((i) => i.id);
+          keepSaved(order);
           if (!settleNow || mode === "TAKEAWAY") {
             await printKitchen({
               ...order,
@@ -871,7 +935,8 @@ export function PosTerminal({
             packaging,
             discount,
             printers.enabled,
-            { name: customerName, phone: customerPhone }
+            customer,
+            seenIds
           );
           await printBill({
             ...settled,
@@ -1069,8 +1134,9 @@ export function PosTerminal({
       );
       await loadLocal();
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "Order failed");
+      showToast(useCloud ? cloudError(error, "Order failed") : error instanceof Error ? error.message : "Order failed");
     } finally {
+      sendingRef.current = false;
       setBusy(false);
     }
   }
@@ -1113,6 +1179,11 @@ export function PosTerminal({
                   }`
                 : "Tap a table to open the order panel"}
             </p>
+            {offline && (
+              <p role="alert" className="mt-1 text-sm font-semibold text-[var(--danger)]">
+                Offline. Tables may be out of date until the internet is back.
+              </p>
+            )}
             {syncError && (
               <p className="mt-1 text-sm text-[var(--danger)]">{syncError}</p>
             )}
@@ -1149,10 +1220,19 @@ export function PosTerminal({
         </div>
 
         <div className="pos-scroll flex-1 space-y-6 overflow-y-auto">
-          {palace && floorAreas.length === 0 && (
+          {!palace && (
+            <LiveTakeaways
+              open={takeaways}
+              paid={paidTakeaways}
+              canReprint={canReprint}
+              onOpen={openTakeawayOrder}
+            />
+          )}
+          {palace && floorAreas.length === 0 && (!useCloud || lastSyncAt) && (
             <div className="card-surface p-6 text-sm text-[var(--muted)]">
               No Sama Palace tables yet. Go to Settings → Add dining area, pick
               &quot;Sama Palace&quot;, then add tables to it.
+              {useCloud && " To bring back tables that were removed, open Deleted areas and tables in Settings."}
             </div>
           )}
           {floorAreas.map((area) => (
@@ -1170,7 +1250,9 @@ export function PosTerminal({
                       className={`touch-btn flex min-h-[88px] flex-col items-center justify-center border-2 px-2 ${tableTone(table)}`}
                     >
                       <div className="text-base font-bold">{table.name}</div>
-                      <div className="text-[11px] opacity-80">{table.capacity} seats</div>
+                      {table.capacity > 0 && (
+                        <div className="text-[11px] opacity-80">{table.capacity} seats</div>
+                      )}
                       {running && (
                         <div className="mt-1 text-[10px] font-bold">
                           #{running.orderNumber || "—"} ·{" "}
@@ -1184,37 +1266,6 @@ export function PosTerminal({
             </section>
           ))}
 
-          {!palace && (
-            <section>
-              <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-[var(--muted)]">
-                Open takeaways
-              </h2>
-              {takeaways.length === 0 ? (
-                <p className="text-sm text-[var(--muted)]">No takeaway waiting for payment</p>
-              ) : (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-3">
-                  {takeaways.map((order) => (
-                    <button
-                      key={order.id}
-                      onClick={() => openTakeawayOrder(order)}
-                      className="touch-btn flex min-h-[88px] flex-col items-center justify-center border-2 border-[#93c5fd] bg-[#dbeafe] px-2 text-[#1e40af]"
-                    >
-                      <div className="text-base font-bold">
-                        Token {order.tokenNumber || order.orderNumber}
-                      </div>
-                      <div className="text-[11px] opacity-80">
-                        #{order.orderNumber}
-                        {order.customerName ? ` · ${order.customerName}` : ""}
-                      </div>
-                      <div className="mt-1 text-[10px] font-bold">
-                        {formatCurrency(order.total)}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
         </div>
 
         {toast && (
@@ -1721,7 +1772,7 @@ export function PosTerminal({
                 Cancel
               </button>
               <button
-                disabled={busy}
+                disabled={busy || cart.length === 0}
                 className="touch-btn bg-[var(--accent)] text-white"
                 onClick={() => void placeAndMaybePay(true)}
               >

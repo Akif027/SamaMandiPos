@@ -16,6 +16,7 @@
   "/api/salary/route": "app/api/salary/route.js",
   "/api/settings/route": "app/api/settings/route.js",
   "/api/staff/route": "app/api/staff/route.js",
+  "/api/sync/route": "app/api/sync/route.js",
   "/api/tables/route": "app/api/tables/route.js",
   "/api/users/route": "app/api/users/route.js",
   "/favicon.ico/route": "app/favicon.ico/route.js",

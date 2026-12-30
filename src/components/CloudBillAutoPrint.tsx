@@ -10,10 +10,15 @@ import { counterBillHtmlWithQr, printHtml } from "@/lib/print";
 import { buildBillTicket } from "@/lib/escpos";
 import { paymentQrRaster } from "@/lib/paymentQr";
 import {
+  isFirstPrintSession,
   loadBillPrintedSeen,
   markBillPrinted,
   saveBillPrintedSeen,
 } from "@/lib/kotPrintSeen";
+
+// Shared across pages, so changing page mid-print neither repeats nor drops a bill
+const queueRef = { current: [] as CloudOrder[] };
+const printingRef = { current: false };
 
 /**
  * When phone (or another device) settles an order in Firebase, print the
@@ -21,8 +26,6 @@ import {
  */
 export function CloudBillAutoPrint() {
   const readyRef = useRef(false);
-  const printingRef = useRef(false);
-  const queueRef = useRef<CloudOrder[]>([]);
   const outletRef = useRef({
     name: "Sama Mandi",
     address: "",
@@ -38,6 +41,7 @@ export function CloudBillAutoPrint() {
       window as Window & { samaDesktop?: { isDesktop?: boolean } }
     ).samaDesktop;
     if (!bridge?.isDesktop) return;
+    readyRef.current = false;
 
     const loadSettings = () => fetch("/api/settings")
       .then((r) => r.json())
@@ -138,7 +142,7 @@ export function CloudBillAutoPrint() {
         const seen = loadBillPrintedSeen();
         // First launch has no history, so mark existing bills printed.
         // After that, a reconnect only prints bills this PC has not printed yet.
-        if (seen.size === 0) {
+        if (isFirstPrintSession("bill")) {
           for (const order of orders) seen.add(order.id);
           saveBillPrintedSeen(seen);
         } else {

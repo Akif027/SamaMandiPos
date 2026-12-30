@@ -305,6 +305,18 @@ html:not([data-theme="dark"]) .banner.bad {
   color: #fff;
 }
 
+.table-tile.paid {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #fff;
+}
+
+.table-tile.ready {
+  background: #15803d;
+  border-color: #15803d;
+  color: #fff;
+}
+
 .table-name {
   font-weight: 800;
   font-size: 1.05rem;

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { formatCurrency } from "@/lib/utils";
 import { Check, RefreshCw } from "lucide-react";
 import { SourceTag } from "@/components/SourceTag";
+import { cloudError } from "@/lib/cloud/core";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import {
   markCloudItemReady,
@@ -19,6 +20,7 @@ type Order = {
   status: string;
   createdAt?: string;
   notes?: string | null;
+  customerName?: string | null;
   table?: { name: string } | null;
   tableName?: string | null;
   items: Array<{
@@ -44,6 +46,7 @@ function normalizeCloud(order: CloudOrder): Order {
     status: order.status,
     createdAt: order.createdAt,
     notes: order.notes,
+    customerName: order.customerName,
     table: order.tableName ? { name: order.tableName } : null,
     items: (order.items || [])
       .filter((i) => i.kotSent !== false && i.printKitchen !== false)
@@ -63,6 +66,7 @@ function normalizeCloud(order: CloudOrder): Order {
 export function KitchenBoard() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
   const loadLocal = useCallback(async () => {
     setLoading(true);
@@ -82,18 +86,31 @@ export function KitchenBoard() {
       return () => clearInterval(t);
     }
 
-    const unsub = subscribeKitchenOrders((cloudOrders) => {
-      setOrders(
-        cloudOrders.map(normalizeCloud).filter((order) => order.items.length)
-      );
-      setLoading(false);
-    });
+    const unsub = subscribeKitchenOrders(
+      (cloudOrders) => {
+        setOrders(
+          cloudOrders.map(normalizeCloud).filter((order) => order.items.length)
+        );
+        setLoading(false);
+        setError("");
+      },
+      (err) => setError(`Live sync: ${err.message}`)
+    );
     return () => unsub?.();
   }, [loadLocal]);
 
+  async function markCloud(orderId: string, itemId?: string) {
+    try {
+      await markCloudItemReady(orderId, itemId);
+      setError("");
+    } catch (err) {
+      setError(cloudError(err, "Could not mark this ready"));
+    }
+  }
+
   async function markItem(orderId: string, itemId: string) {
     if (useCloud) {
-      await markCloudItemReady(orderId, itemId);
+      await markCloud(orderId, itemId);
       return;
     }
     await fetch("/api/orders", {
@@ -108,7 +125,7 @@ export function KitchenBoard() {
     const order = orders.find((o) => o.id === orderId);
     if (!order) return;
     if (useCloud) {
-      await markCloudItemReady(orderId);
+      await markCloud(orderId);
       return;
     }
     for (const item of order.items.filter((i) => !i.ready)) {
@@ -142,6 +159,12 @@ export function KitchenBoard() {
         </button>
       </div>
 
+      {error && (
+        <div role="alert" className="mb-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-[var(--danger)]">
+          {error}
+        </div>
+      )}
+
       {orders.length === 0 ? (
         <div className="card-surface flex h-48 items-center justify-center text-[var(--muted)]">
           No active kitchen tickets
@@ -158,9 +181,13 @@ export function KitchenBoard() {
                   </div>
                   <div className="text-xs text-[var(--muted)]">
                     {order.type === "TAKEAWAY"
-                      ? "TAKEAWAY"
+                      ? `TAKEAWAY${order.customerName ? ` · ${order.customerName}` : ""}`
                       : `Table ${order.table?.name || order.tableName || "-"}`}
                     {order.status === "READY" ? " · READY" : ""}
+                    {order.status === "SETTLED" ? " · PAID" : ""}
+                    {order.createdAt
+                      ? ` · ${new Date(order.createdAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}`
+                      : ""}
                   </div>
                 </div>
                 <button

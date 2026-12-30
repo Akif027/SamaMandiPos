@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ALL_ROLES } from "@/lib/roles";
-import { deleteStaffFromCloud, syncStaffToCloud } from "@/lib/cloud/staff";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import type { Role } from "@/lib/types";
 
@@ -14,10 +13,25 @@ type Staff = {
   active: boolean;
 };
 
+async function postStaff(body: Record<string, unknown>) {
+  try {
+    const res = await fetch("/api/staff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, data };
+  } catch {
+    return { ok: false, data: { error: "Could not save. Please try again" } };
+  }
+}
+
 export function StaffAccessPanel() {
   const [users, setUsers] = useState<Staff[]>([]);
   const [canManage, setCanManage] = useState(false);
   const [message, setMessage] = useState("");
+  const [syncError, setSyncError] = useState("");
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({
     name: "",
@@ -35,35 +49,24 @@ export function StaffAccessPanel() {
     }
     setUsers(data.users || []);
     setCanManage(!!data.canManageStaff);
+    setSyncError(data.syncError || "");
   }, []);
 
   useEffect(() => {
-    void load();
+    const reload = () => void load();
+    reload();
+    window.addEventListener("sama-staff-synced", reload);
+    return () => window.removeEventListener("sama-staff-synced", reload);
   }, [load]);
 
   async function createStaff() {
     setBusy(true);
     setMessage("");
     try {
-      const res = await fetch("/api/staff", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "create", ...form }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
+      const { ok, data } = await postStaff({ action: "create", ...form });
+      if (!ok) {
         setMessage(data.error || "Could not add staff");
         return;
-      }
-      if (data.user && data.pinHash) {
-        await syncStaffToCloud({
-          id: data.user.id,
-          name: data.user.name,
-          phone: data.user.phone || "",
-          role: data.user.role,
-          active: data.user.active,
-          pinHash: data.pinHash,
-        });
       }
       setForm({ name: "", phone: "", role: "WAITER", pin: "" });
       setMessage(
@@ -81,30 +84,8 @@ export function StaffAccessPanel() {
     if (user.role === "OWNER") return;
     setBusy(true);
     try {
-      const res = await fetch("/api/staff", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update",
-          id: user.id,
-          active: !user.active,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setMessage(data.error || "Update failed");
-        return;
-      }
-      if (data.user && data.pinHash) {
-        await syncStaffToCloud({
-          id: data.user.id,
-          name: data.user.name,
-          phone: data.user.phone || "",
-          role: data.user.role,
-          active: data.user.active,
-          pinHash: data.pinHash,
-        });
-      }
+      const { ok, data } = await postStaff({ action: "update", id: user.id, active: !user.active });
+      setMessage(ok ? `${user.name} ${user.active ? "disabled" : "enabled"}` : data.error || "Update failed");
       await load();
     } finally {
       setBusy(false);
@@ -117,21 +98,10 @@ export function StaffAccessPanel() {
     setBusy(true);
     setMessage("");
     try {
-      // Firebase first: if it fails, the person stays listed so it can be retried
-      try {
-        await deleteStaffFromCloud(user.id);
-      } catch {
-        setMessage(`Could not delete ${user.name} from Firebase. Check the internet and try again.`);
-        return;
-      }
-      const res = await fetch("/api/staff", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete", id: user.id }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
+      const { ok, data } = await postStaff({ action: "delete", id: user.id });
+      if (!ok) {
         setMessage(data.error || "Could not delete staff");
+        await load();
         return;
       }
       setMessage(
@@ -147,27 +117,8 @@ export function StaffAccessPanel() {
     if (user.role === "OWNER") return;
     setBusy(true);
     try {
-      const res = await fetch("/api/staff", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update", id: user.id, role }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setMessage(data.error || "Could not change role");
-        return;
-      }
-      if (data.user && data.pinHash) {
-        await syncStaffToCloud({
-          id: data.user.id,
-          name: data.user.name,
-          phone: data.user.phone || "",
-          role: data.user.role,
-          active: data.user.active,
-          pinHash: data.pinHash,
-        });
-      }
-      setMessage(`${data.user.name} is now ${role}`);
+      const { ok, data } = await postStaff({ action: "update", id: user.id, role });
+      setMessage(ok ? `${data.user.name} is now ${role}` : data.error || "Could not change role");
       await load();
     } finally {
       setBusy(false);
@@ -192,6 +143,11 @@ export function StaffAccessPanel() {
             with that phone + PIN on any synced device
           </p>
         </div>
+        {syncError && (
+          <div className="rounded-xl bg-red-50 px-3 py-2 text-sm text-[var(--danger)]">
+            {syncError}
+          </div>
+        )}
         {message && (
           <div className="rounded-xl bg-[#e8f3f1] px-3 py-2 text-sm text-[var(--brand-dark)]">
             {message}

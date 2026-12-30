@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { setSession } from "@/lib/auth";
 import { normalizePhone } from "@/lib/roles";
 import type { Role } from "@/lib/types";
+import { pullSharedStaff, staffCloudEnabled } from "@/lib/cloudStaffSync";
 
 export async function POST(req: Request) {
   const body = await req.json();
@@ -16,6 +17,10 @@ export async function POST(req: Request) {
   if (!pin || String(pin).length < 4) {
     return NextResponse.json({ error: "Enter PIN" }, { status: 400 });
   }
+
+  // Pick up staff added, changed or removed on another PC. Offline, the
+  // copy saved on this PC is used.
+  if (staffCloudEnabled) await pullSharedStaff(4000).catch(() => undefined);
 
   let user = null as Awaited<ReturnType<typeof prisma.user.findFirst>>;
 

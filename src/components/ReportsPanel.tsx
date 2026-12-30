@@ -5,7 +5,12 @@ import { formatMoney } from "@/lib/print";
 import { reprintBill } from "@/lib/reprintBill";
 import { formatCurrency, todayBusinessDate } from "@/lib/utils";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
-import { deleteCloudBill, loadCloudDayOrders } from "@/lib/cloud/pos";
+import {
+  deleteCloudBill,
+  loadCloudDayOrders,
+  loadCloudMenuSources,
+  subscribeBillChanges,
+} from "@/lib/cloud/pos";
 import {
   buildDayReport,
   palaceOnlyReport,
@@ -32,18 +37,10 @@ type Report = {
 
 /** Bills live in Firebase when it is configured — build the report from there. */
 async function loadCloudReport(businessDate: string, palaceOnly: boolean): Promise<Report> {
-  const [orders, menuRes] = await Promise.all([
+  const [orders, menuSources] = await Promise.all([
     loadCloudDayOrders(businessDate),
-    fetch("/api/menu?all=1"),
+    loadCloudMenuSources(),
   ]);
-  const menu = (await menuRes.json()) as {
-    categories?: Array<{ items: Array<{ id: string; source: string }> }>;
-  };
-  const menuSources = new Map(
-    (menu.categories || []).flatMap((c) =>
-      c.items.map((i) => [i.id, i.source] as const)
-    )
-  );
   const report = buildDayReport(
     orders.map((o) => ({
       ...o,
@@ -86,6 +83,10 @@ export function ReportsPanel({
   const [printNote, setPrintNote] = useState<{ id: string; ok: boolean; text: string } | null>(null);
   const viewingToday = businessDate === today;
   const loadId = useRef(0);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
 
   const load = useCallback(async () => {
     const id = ++loadId.current;
@@ -115,8 +116,19 @@ export function ReportsPanel({
     void load();
     const retry = () => void load();
     window.addEventListener("online", retry);
-    return () => window.removeEventListener("online", retry);
-  }, [load]);
+    // Bills paid on any device show up without reopening the page
+    const unsub =
+      useCloud && businessDate === todayBusinessDate()
+        ? subscribeBillChanges(() => {
+            // Never interrupt a load that closing the day is waiting on
+            if (!busyRef.current) retry();
+          })
+        : null;
+    return () => {
+      window.removeEventListener("online", retry);
+      unsub?.();
+    };
+  }, [load, businessDate]);
 
   /** Save the sales list for one outlet, or for all of them. */
   async function downloadPdf(outletId?: string) {

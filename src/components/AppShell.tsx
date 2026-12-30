@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { navForRole } from "@/lib/roles";
 import { CloudKotAutoPrint } from "@/components/CloudKotAutoPrint";
 import { CloudBillAutoPrint } from "@/components/CloudBillAutoPrint";
+import { CloudSync } from "@/components/CloudSync";
 import { PrintToastHost } from "@/components/PrintToastHost";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { BrandLogo } from "@/components/BrandLogo";
@@ -61,6 +62,7 @@ export function AppShell({
     <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
       <CloudKotAutoPrint />
       <CloudBillAutoPrint />
+      <CloudSync role={user.role} />
       <PrintToastHost />
       <aside className="hidden w-56 shrink-0 border-r border-[var(--line)] bg-white md:flex md:flex-col">
         <div className="border-b border-[var(--line)] px-4 py-3">

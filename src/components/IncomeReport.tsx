@@ -5,7 +5,7 @@ import { formatCurrency, todayBusinessDate } from "@/lib/utils";
 import { formatDay, fromDateKey, periodLabel, periodRange, shiftPeriod, type Period } from "@/lib/dates";
 import { buildIncomeReport, INCOME_SPAN, incomeRange, type IncomeRow } from "@/lib/incomeReport";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
-import { loadCloudSettledOrders } from "@/lib/cloud/pos";
+import { loadCloudMenuSources, loadCloudSettledOrders } from "@/lib/cloud/pos";
 import { BarChart, PeriodPicker, PieChart, StatCards } from "@/components/ReportCharts";
 
 const useCloud = isFirebaseConfigured();
@@ -18,16 +18,10 @@ async function loadIncome(period: Period, anchor: string): Promise<IncomeRow[]> 
     return body.rows;
   }
   const { from, to } = incomeRange(period, anchor);
-  const [orders, menuRes] = await Promise.all([
+  const [orders, menuSources] = await Promise.all([
     loadCloudSettledOrders(from, to),
-    fetch("/api/menu?all=1"),
+    loadCloudMenuSources(),
   ]);
-  const menu = (await menuRes.json()) as {
-    categories?: Array<{ items: Array<{ id: string; source: string }> }>;
-  };
-  const menuSources = new Map(
-    (menu.categories || []).flatMap((c) => c.items.map((i) => [i.id, i.source] as const))
-  );
   return buildIncomeReport(
     orders.map((o) => ({
       ...o,

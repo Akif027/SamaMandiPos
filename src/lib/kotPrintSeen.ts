@@ -21,6 +21,21 @@ function writeSeen(key: string, seen: Set<string>) {
   }
 }
 
+/**
+ * True only the first time this PC listens. Remembered separately, because an
+ * empty history also happens when no bills were paid recently.
+ */
+export function isFirstPrintSession(kind: "kot" | "bill") {
+  const key = `sama_${kind}_print_started`;
+  try {
+    if (localStorage.getItem(key)) return false;
+    localStorage.setItem(key, "1");
+  } catch {
+    return true;
+  }
+  return (kind === "kot" ? loadKotPrintedSeen() : loadBillPrintedSeen()).size === 0;
+}
+
 export function loadKotPrintedSeen(): Set<string> {
   return readSeen(SEEN_KEY);
 }

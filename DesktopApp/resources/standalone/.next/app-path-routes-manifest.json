@@ -16,6 +16,7 @@
   "/api/salary/route": "/api/salary",
   "/api/settings/route": "/api/settings",
   "/api/staff/route": "/api/staff",
+  "/api/sync/route": "/api/sync",
   "/api/tables/route": "/api/tables",
   "/api/users/route": "/api/users",
   "/favicon.ico/route": "/favicon.ico",

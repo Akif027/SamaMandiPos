@@ -15,16 +15,30 @@ import { UpdatePanel } from "@/components/UpdatePanel";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { SourceTag } from "@/components/SourceTag";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
-import { loadBusyTableIds, syncCloudFloor } from "@/lib/cloud/pos";
+import { cloudError } from "@/lib/cloud/core";
+import {
+  changeCloudLayout,
+  subscribeCloudLayout,
+  type LayoutArea,
+  type LayoutChange,
+} from "@/lib/cloud/layout";
+import { saveCloudHeader } from "@/lib/cloud/outlet";
 import { OWN_SOURCE_ID, PALACE_FLOOR, isPalaceFloor } from "@/lib/sources";
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, RotateCcw, Trash2, X } from "lucide-react";
+
+const useCloud = isFirebaseConfigured();
 
 type Area = {
   id: string;
   name: string;
   floor?: string;
-  tables: Array<{ id: string; name: string; capacity: number; status: string }>;
+  tables: Array<{ id: string; name: string; capacity: number }>;
 };
+
+function pickArea(nextAreas: Area[]) {
+  return (current: string) =>
+    nextAreas.some((a) => a.id === current) ? current : nextAreas[0]?.id || "";
+}
 
 type PrinterOption = { name: string; isDefault?: boolean };
 
@@ -166,66 +180,119 @@ export function SettingsPanel() {
     floor?: string;
   } | null>(null);
 
-  const load = useCallback(async () => {
-    const [tablesRes, settingsRes] = await Promise.all([
-      fetch("/api/tables"),
-      fetch("/api/settings"),
-    ]);
-    const tables = await tablesRes.json();
-    const settingsData = await settingsRes.json();
-    const s = settingsData.settings || {};
+  const [layout, setLayout] = useState<LayoutArea[] | null>(null);
+  const [layoutError, setLayoutError] = useState("");
+  const [restoring, setRestoring] = useState<{ area: LayoutArea; picked: string[] } | null>(null);
+  const savedHeader = useRef("");
+
+  const loadTables = useCallback(async () => {
+    if (useCloud) return;
+    const tables = await (await fetch("/api/tables")).json();
     const nextAreas: Area[] = tables.areas || [];
     setAreas(nextAreas);
-    setSelectedArea((current) =>
-      nextAreas.some((a) => a.id === current) ? current : nextAreas[0]?.id || ""
-    );
+    setSelectedArea(pickArea(nextAreas));
+  }, []);
+
+  const loadHeader = useCallback(async () => {
+    const s = (await (await fetch("/api/settings")).json()).settings || {};
+    const header = [s["outlet.name"] || "Sama Mandi", s["outlet.address"] || "", s["outlet.contact"] || ""];
+    savedHeader.current = JSON.stringify(header);
+    setOutletName(header[0]);
+    setOutletAddress(header[1]);
+    setOutletContact(header[2]);
+    return s as Record<string, string>;
+  }, []);
+
+  const load = useCallback(async () => {
+    const [s] = await Promise.all([loadHeader(), loadTables()]);
     setCounterPrinter(s["printer.counter"] || "");
     setKitchenPrinter(s["printer.kitchen"] || "");
     setPrintingOn(s["printer.enabled"] !== "0");
-    setOutletName(s["outlet.name"] || "Sama Mandi");
-    setOutletAddress(s["outlet.address"] || "");
-    setOutletContact(s["outlet.contact"] || "");
-  }, []);
+  }, [loadHeader, loadTables]);
 
   useEffect(() => {
     void load();
     void listPrinters().then(setPrinters);
   }, [load]);
 
-  /** Save a layout change, then copy the layout to Firebase. Returns an error, or "". */
-  async function changeLayout(body: Record<string, unknown>) {
+  // The layout shown here is the shared one, live from Firebase
+  useEffect(() => {
+    if (!useCloud) return;
+    const unsub = subscribeCloudLayout(
+      (all) => {
+        const nextAreas = all
+          .filter((a) => a.active)
+          .map((a) => ({ ...a, tables: a.tables.filter((t) => t.active) }));
+        setLayout(all);
+        setLayoutError("");
+        setAreas(nextAreas);
+        setSelectedArea(pickArea(nextAreas));
+      },
+      (err) => setLayoutError(`Could not load tables from Firebase: ${err.message}`)
+    );
+    const reloadHeader = () => void loadHeader();
+    window.addEventListener("sama-header-synced", reloadHeader);
+    return () => {
+      unsub?.();
+      window.removeEventListener("sama-header-synced", reloadHeader);
+    };
+  }, [loadHeader]);
+
+  /** Save one layout change. Returns an error, or "". */
+  async function changeLayout(body: LayoutChange) {
     setBusy(true);
     try {
-      const busyTableIds = isFirebaseConfigured() ? await loadBusyTableIds() : [];
+      if (useCloud) {
+        const added = await changeCloudLayout(body);
+        // Tables added next go into the new area
+        if (added) setSelectedArea(added);
+        return "";
+      }
       const res = await fetch("/api/tables", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, busyTableIds }),
+        body: JSON.stringify(body),
       });
       const data = await res.json();
       if (!res.ok) return data.error || "Could not save the layout";
-      const latest = await (await fetch("/api/tables")).json();
-      await load();
-      if (!isFirebaseConfigured()) return "";
-      try {
-        await Promise.race([
-          syncCloudFloor(latest.areas || []),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("timeout")), 8000)
-          ),
-        ]);
-        return "";
-      } catch {
-        return "Saved on this PC, but phones were not updated. Check the internet, then press Re-upload in the Firebase section";
-      }
+      if (body.action === "addArea" && data.area?.id) setSelectedArea(data.area.id);
+      await loadTables();
+      return "";
     } catch (error) {
-      return error instanceof Error
-        ? error.message
-        : "Could not check which tables are busy. Check the internet and try again";
+      return useCloud
+        ? cloudError(error, "Could not save the layout")
+        : error instanceof Error
+          ? error.message
+          : "Could not save the layout";
     } finally {
       setBusy(false);
     }
   }
+
+  function openRestore(area: LayoutArea) {
+    const together = area.tables.filter((t) => t.removedWithArea || t.active);
+    setRestoring({ area, picked: (together.length ? together : area.tables).map((t) => t.id) });
+  }
+
+  async function restoreArea() {
+    if (!restoring) return;
+    const error = await changeLayout({
+      action: "restoreArea",
+      id: restoring.area.id,
+      tableIds: restoring.picked,
+    });
+    setMessage(error || `Restored ${restoring.area.name}`);
+    setRestoring(null);
+  }
+
+  async function restoreTable(id: string, name: string) {
+    const error = await changeLayout({ action: "restoreTable", id });
+    setMessage(error || `Restored table ${name}`);
+  }
+
+  const removed = (layout || [])
+    .map((a) => ({ ...a, gone: a.tables.filter((t) => !t.active) }))
+    .filter((a) => !a.active || a.gone.length > 0);
 
   async function addArea() {
     if (!areaName.trim()) return;
@@ -303,6 +370,16 @@ export function SettingsPanel() {
     }
     setSavingPrinters(true);
     try {
+      const header = [outletName.trim() || "Sama Mandi", outletAddress.trim(), outletContact.trim()];
+      if (useCloud && JSON.stringify(header) !== savedHeader.current) {
+        try {
+          await saveCloudHeader({ name: header[0], address: header[1], contact: header[2] });
+          savedHeader.current = JSON.stringify(header);
+        } catch (error) {
+          setMessage(cloudError(error, "Could not save the bill header"));
+          return;
+        }
+      }
       const res = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -322,7 +399,11 @@ export function SettingsPanel() {
         setMessage(data.error || "Could not save printers");
         return;
       }
-      setMessage("Bill header & printer settings saved");
+      setMessage(
+        useCloud
+          ? "Bill header saved for every device. Printer settings saved for this PC"
+          : "Bill header & printer settings saved"
+      );
     } finally {
       setSavingPrinters(false);
     }
@@ -338,8 +419,12 @@ export function SettingsPanel() {
       </div>
 
       {message && (
-        <div className="rounded-xl bg-[#e8f3f1] px-3 py-2 text-sm text-[var(--brand-dark)]">
-          {message}
+        // Stays in view, since the layout being edited is far down the page
+        <div className="sticky top-0 z-20 flex items-center justify-between gap-3 rounded-xl bg-[#e8f3f1] px-3 py-2 text-sm text-[var(--brand-dark)] shadow">
+          <span role="status">{message}</span>
+          <button onClick={() => setMessage("")} aria-label="Dismiss" className="px-1">
+            <X size={16} />
+          </button>
         </div>
       )}
 
@@ -558,8 +643,13 @@ export function SettingsPanel() {
 
       <div className="card-surface overflow-hidden">
         <div className="border-b border-[var(--line)] px-4 py-3 font-bold">Current layout</div>
-        {areas.length === 0 && (
-          <div className="px-4 py-6 text-sm text-[var(--muted)]">No areas yet. Add one above.</div>
+        {layoutError && (
+          <div className="px-4 py-3 text-sm text-[var(--danger)]">{layoutError}</div>
+        )}
+        {areas.length === 0 && !layoutError && (
+          <div className="px-4 py-6 text-sm text-[var(--muted)]">
+            {useCloud && !layout ? "Loading tables from Firebase…" : "No areas yet. Add one above."}
+          </div>
         )}
         {areas.map((area) => (
           <div key={area.id} className="border-b border-[var(--line)] px-4 py-4">
@@ -705,6 +795,96 @@ export function SettingsPanel() {
         </div>
       )}
       </div>
+
+      {removed.length > 0 && (
+        <details className="card-surface overflow-hidden">
+          <summary className="cursor-pointer px-4 py-3 font-bold">
+            Deleted areas and tables
+          </summary>
+          {removed.map((area) => (
+            <div key={area.id} className="border-t border-[var(--line)] px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold">
+                  {area.name} {isPalaceFloor(area.floor) && <SourceTag source={PALACE_FLOOR} />}{" "}
+                  <span className="text-sm font-normal text-[var(--muted)]">
+                    {area.active ? `(${area.gone.length} deleted)` : "(area deleted)"}
+                  </span>
+                </div>
+                {!area.active && (
+                  <button
+                    disabled={busy}
+                    onClick={() => openRestore(area)}
+                    className="touch-btn flex h-10 items-center gap-1 border border-[var(--line)] bg-white px-3 text-sm"
+                  >
+                    <RotateCcw size={14} />
+                    Restore area
+                  </button>
+                )}
+              </div>
+              {area.active ? (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {area.gone.map((t) => (
+                    <button
+                      key={t.id}
+                      disabled={busy}
+                      title={`Restore ${t.name}`}
+                      onClick={() => void restoreTable(t.id, t.name)}
+                      className="flex items-center gap-1 rounded-xl bg-[#f3f7f5] px-3 py-2 text-sm font-semibold"
+                    >
+                      <RotateCcw size={14} />
+                      {t.name}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1 text-sm text-[var(--muted)]">
+                  {area.tables.map((t) => t.name).join(", ") || "No tables"}
+                </p>
+              )}
+            </div>
+          ))}
+        </details>
+      )}
+
+      {restoring && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+          <div role="dialog" aria-modal="true" className="card-surface w-full max-w-md space-y-3 p-4">
+            <h3 className="text-lg font-bold">Restore {restoring.area.name}</h3>
+            <p className="text-sm text-[var(--muted)]">Choose the tables to bring back.</p>
+            <div className="grid max-h-[50vh] grid-cols-3 gap-2 overflow-y-auto">
+              {restoring.area.tables.map((t) => (
+                <label key={t.id} className="flex items-center gap-2 rounded-xl bg-[#f3f7f5] px-3 py-2 text-sm font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={restoring.picked.includes(t.id)}
+                    onChange={(e) =>
+                      setRestoring({
+                        ...restoring,
+                        picked: e.target.checked
+                          ? [...restoring.picked, t.id]
+                          : restoring.picked.filter((id) => id !== t.id),
+                      })
+                    }
+                  />
+                  {t.name}
+                </label>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => setRestoring(null)} className="touch-btn border border-[var(--line)] bg-white">
+                Cancel
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => void restoreArea()}
+                className="touch-btn bg-[var(--brand)] text-white disabled:opacity-60"
+              >
+                Restore
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="card-surface space-y-2 p-4 text-sm text-[var(--muted)]">
         <div className="font-semibold text-[var(--ink)]">Outlet defaults</div>
