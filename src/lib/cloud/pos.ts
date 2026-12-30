@@ -64,6 +64,8 @@ export type CloudOrder = {
   payMethod?: string | null;
   /** Set when the device that settled the bill is printing it itself. */
   billPrinted?: boolean;
+  /** Counter chosen on the phone that settled this bill */
+  printStation?: string | null;
   /** When a paid takeaway was handed to the customer */
   handedOverAt?: string | null;
 };
@@ -979,6 +981,41 @@ export async function settleCloudOrder(
     };
     tx.set(ref, stripUndefined(updated));
     return updated;
+  });
+}
+
+/**
+ * Reserve a bill for this PC's printer. Only one PC can win, so a bill is
+ * never printed twice when two PCs are listening.
+ */
+export async function claimCloudBill(orderId: string) {
+  const db = dbOrThrow();
+  const ref = oDoc(db, "orders", orderId);
+  return runTransaction(db, async (tx) => {
+    const bill = (await tx.get(ref)).data();
+    if (bill?.status !== "SETTLED" || bill.billPrinted) return false;
+    tx.update(ref, { billPrinted: true });
+    return true;
+  });
+}
+
+/** Reserve kitchen ticket lines for this PC. Resolves with the ones it won. */
+export async function claimCloudKot(orderId: string, itemIds: string[]) {
+  const db = dbOrThrow();
+  const ref = oDoc(db, "orders", orderId);
+  const wanted = new Set(itemIds);
+  return runTransaction(db, async (tx) => {
+    const order = (await tx.get(ref)).data() as CloudOrder | undefined;
+    if (!order || order.status === "CANCELLED" || order.status === "DELETED") return [];
+    const won: CloudOrderItem[] = [];
+    const items = (order.items || []).map((item) => {
+      if (!wanted.has(item.id) || item.kotPrinted) return item;
+      won.push(item);
+      return { ...item, kotPrinted: true };
+    });
+    // `updatedAt` stays as it is, so the kitchen keeps its order
+    if (won.length) tx.update(ref, { items });
+    return won;
   });
 }
 

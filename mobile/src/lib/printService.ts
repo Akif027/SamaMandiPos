@@ -7,6 +7,8 @@ import {
 } from "./escpos";
 import { EscPosPrinter } from "./escposPrinter";
 import {
+  billCounterName,
+  loadBillCounter,
   loadPrinterSettings,
   type PrinterLink,
 } from "./printerSettings";
@@ -59,7 +61,7 @@ export async function printKitchenFromPhone(input: {
 }) {
   const settings = loadPrinterSettings();
   if (settings.kitchen.type === "none") {
-    return { printed: false as const, reason: "Kitchen printer not set" };
+    return { printed: false as const, reason: "KOT sent to Sama Mandi kitchen" };
   }
   const data = buildKitchenTicket({
     outlet: outletFromSettings(),
@@ -89,10 +91,12 @@ export async function printBillFromPhone(input: {
   packagingFee: number;
   total: number;
   payMethod?: string;
+  /** Counter PC that prints the bill when this phone has no printer of its own */
+  counter?: string;
 }) {
   const settings = loadPrinterSettings();
   if (settings.counter.type === "none") {
-    return { printed: false as const, reason: "Bill printer not set" };
+    return { printed: false as const, reason: `bill sent to ${billCounterName(input.counter || loadBillCounter())} counter` };
   }
   const data = buildBillTicket({
     outlet: outletFromSettings(),

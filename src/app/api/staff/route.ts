@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
-import { ALL_ROLES, canManageStaff, isManagerOutlet, normalizePhone } from "@/lib/roles";
+import { ALL_ROLES, canManageStaff, hasStaffOutlet, isManagerOutlet, normalizePhone } from "@/lib/roles";
 import {
   deleteSharedStaff,
   pullSharedStaff,
@@ -70,9 +70,9 @@ type Body = {
 
 const PICK_OUTLET = "Choose whether this manager is for Sama Mandi or Sama Palace";
 
-/** Only managers have an outlet, so moving someone to another role clears it. */
+/** Staff keep their outlet when their role changes. The Owner has none. */
 function nextOutlet(role: string, picked: string | undefined, current?: string | null) {
-  if (role !== "MANAGER") return "";
+  if (!hasStaffOutlet(role)) return "";
   return picked ?? current ?? "";
 }
 
@@ -179,7 +179,7 @@ export async function POST(req: Request) {
   const body = (await req.json()) as Body;
   const { action } = body;
   if (body.managerOutlet != null && body.managerOutlet !== "" && !isManagerOutlet(body.managerOutlet)) {
-    return fail(PICK_OUTLET);
+    return fail("Choose Sama Mandi or Sama Palace");
   }
 
   if (staffCloudEnabled) {

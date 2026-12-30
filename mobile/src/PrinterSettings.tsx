@@ -9,6 +9,8 @@ import {
   type PrinterLink,
 } from "./lib/printerSettings";
 import { applyTheme, readTheme } from "./theme";
+import { BillCounterPicker } from "./BillCounterPicker";
+import { billCounterName, loadBillCounter, saveBillCounter } from "./lib/printerSettings";
 
 function RoleEditor({
   title,
@@ -154,10 +156,18 @@ function RoleEditor({
   );
 }
 
-export function PrinterSettings({ onBack }: { onBack: () => void }) {
+export function PrinterSettings({
+  onBack,
+  palaceOnly = false,
+}: {
+  onBack: () => void;
+  /** Sama Palace staff always print at the Sama Palace counter */
+  palaceOnly?: boolean;
+}) {
   const [settings, setSettings] = useState<MobilePrinterSettings>(() =>
     loadPrinterSettings()
   );
+  const [billCounter, setBillCounter] = useState(loadBillCounter);
   const [devices, setDevices] = useState<BondedDevice[]>([]);
   const [btError, setBtError] = useState("");
   const [message, setMessage] = useState("");
@@ -243,6 +253,24 @@ export function PrinterSettings({ onBack }: { onBack: () => void }) {
       </header>
 
       <div className="printer-page">
+        {palaceOnly ? (
+          <section className="printer-card">
+            <h3>Sama Palace counter</h3>
+            <p className="hint">
+              Your login is for Sama Palace, so your bills print at the Sama Palace counter.
+              Kitchen tickets go to the Sama Mandi kitchen.
+            </p>
+          </section>
+        ) : (
+          <BillCounterPicker
+            value={billCounter}
+            onChange={(counter) => {
+              saveBillCounter(counter);
+              setBillCounter(counter);
+              setMessage(`Bills from this phone now print at the ${billCounterName(counter)} counter`);
+            }}
+          />
+        )}
         {!native && (
           <div className="banner bad">
             Bluetooth / Wi‑Fi printing runs on the installed Android APK.

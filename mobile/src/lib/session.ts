@@ -7,6 +7,8 @@ export type MobileSession = {
   name: string;
   phone: string;
   role: string;
+  /** Missing on logins saved by an older APK, until the live staff record arrives */
+  outlet?: string;
 };
 
 export function loadSession(): MobileSession | null {
@@ -25,6 +27,7 @@ export function saveSession(staff: CloudStaff) {
     name: staff.name,
     phone: staff.phone,
     role: staff.role,
+    outlet: staff.outlet,
   };
   localStorage.setItem(KEY, JSON.stringify(session));
   return session;

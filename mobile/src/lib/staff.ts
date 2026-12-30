@@ -14,9 +14,16 @@ export type CloudStaff = {
   name: string;
   phone: string;
   role: string;
+  /** SAMA_MANDI or SAMA_PALACE, chosen by the Owner on the PC; empty when not set */
+  outlet: string;
   active: boolean;
   pinHash?: string;
 };
+
+/** The shared field kept its old name from when only managers had an outlet. */
+function staffOutlet(data: { role?: unknown; managerOutlet?: unknown }) {
+  return data.role === "OWNER" ? "" : String(data.managerOutlet || "");
+}
 
 export function normalizePhone(input: string) {
   const digits = input.replace(/\D/g, "");
@@ -54,6 +61,7 @@ export async function findCloudStaffByPhone(
         name: String(data.name || ""),
         phone: String(data.phone || ""),
         role: String(data.role || "WAITER"),
+        outlet: staffOutlet(data),
         active: data.active !== false,
         pinHash: data.pinHash ? String(data.pinHash) : undefined,
       };
@@ -81,6 +89,7 @@ export function subscribeCloudStaff(
         name: String(data.name || ""),
         phone: String(data.phone || ""),
         role: String(data.role || "WAITER"),
+        outlet: staffOutlet(data),
         active: true,
       });
     },

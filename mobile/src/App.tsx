@@ -32,7 +32,16 @@ import {
   printBillFromPhone,
   printKitchenFromPhone,
 } from "./lib/printService";
-import { loadPrinterSettings, printerLabel, savePrinterSettings } from "./lib/printerSettings";
+import {
+  billCounterName,
+  loadBillCounter,
+  loadPrinterSettings,
+  printerLabel,
+  saveBillCounter,
+  savePrinterSettings,
+  type BillCounter,
+} from "./lib/printerSettings";
+import { BillCounterPicker } from "./BillCounterPicker";
 import { PrinterSettings } from "./PrinterSettings";
 import { applyTheme, readTheme, type ThemeName } from "./theme";
 import {
@@ -155,7 +164,14 @@ export default function App() {
   const [viewPaidId, setViewPaidId] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const savedPackagingRef = useRef("");
-  const [floorTab, setFloorTab] = useState<string>(OWN_SOURCE_ID);
+  const [phoneCounter, setPhoneCounter] = useState(loadBillCounter);
+  // Sama Palace staff, managers included, get only the Sama Palace tables
+  const palaceOnly =
+    !!session && session.role !== "OWNER" && isPalaceFloor(session.outlet);
+  const outletUnknown =
+    !!session && session.role !== "OWNER" && session.outlet === undefined;
+  const billCounter: BillCounter | "" = palaceOnly ? PALACE_FLOOR : phoneCounter;
+  const [floorTab, setFloorTab] = useState<string>(() => loadBillCounter() || OWN_SOURCE_ID);
   const [lastAdded, setLastAdded] = useState("");
   const [theme, setTheme] = useState<ThemeName>(() => readTheme());
   const [shiftOpen, setShiftOpen] = useState(false);
@@ -178,7 +194,12 @@ export default function App() {
         return;
       }
       const current = loadSession();
-      if (current && (current.role !== staff.role || current.name !== staff.name)) {
+      if (
+        current &&
+        (current.role !== staff.role ||
+          current.name !== staff.name ||
+          current.outlet !== staff.outlet)
+      ) {
         setSession(saveSession(staff));
       }
     });
@@ -217,11 +238,18 @@ export default function App() {
       }
       setCart([]);
       setLastAdded("");
+      if (screen.name === "printers") {
+        const chosen = loadBillCounter();
+        if (chosen && chosen !== phoneCounter) {
+          setPhoneCounter(chosen);
+          setFloorTab(chosen);
+        }
+      }
       setScreen({ name: "floor" });
     };
     window.addEventListener("sama-back", onBack);
     return () => window.removeEventListener("sama-back", onBack);
-  }, [screen.name, cart.length, shiftOpen, viewPaidId]);
+  }, [screen.name, cart.length, shiftOpen, viewPaidId, phoneCounter]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -409,7 +437,13 @@ export default function App() {
     Math.max(0, (order?.subtotal || 0) + cartTotal - (order?.discount || 0)) +
     packaging;
   const hasPalaceFloor = areas.some((a) => isPalaceFloor(a.floor));
-  const shownFloor = hasPalaceFloor ? floorTab : OWN_SOURCE_ID;
+  const shownFloor = outletUnknown
+    ? ""
+    : palaceOnly
+    ? PALACE_FLOOR
+    : hasPalaceFloor
+      ? floorTab
+      : OWN_SOURCE_ID;
   const floorAreas = areas.filter((a) => (a.floor || OWN_SOURCE_ID) === shownFloor);
   const palaceTable =
     screen.name === "order" &&
@@ -432,6 +466,24 @@ export default function App() {
     freeAreas.flatMap((a) => a.tables).find((t) => t.id === shiftTargetId) ||
     null;
   const canShift = screen.name === "order" && (!!order || cart.length > 0);
+
+  // The Owner moved this login to Sama Palace while a Sama Mandi order was open
+  const outsidePalace =
+    palaceOnly &&
+    (screen.name === "takeaway" ||
+      (screen.name === "order" &&
+        areas.some(
+          (a) => !isPalaceFloor(a.floor) && a.tables.some((t) => t.id === screen.tableId)
+        )));
+  useEffect(() => {
+    if (!outsidePalace || busy) return;
+    setCart([]);
+    setOrder(null);
+    setShiftOpen(false);
+    setViewPaidId(null);
+    setScreen({ name: "floor" });
+    setMessage("Your login now shows only Sama Palace tables");
+  }, [outsidePalace, busy]);
 
   async function onLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -466,6 +518,8 @@ export default function App() {
     setCart([]);
     setOrder(null);
     setAreas([]);
+    setMessage("");
+    setError("");
     setScreen({ name: "login" });
   }
 
@@ -916,6 +970,10 @@ export default function App() {
       setError("Add items first");
       return;
     }
+    if (!billCounter) {
+      setError("Choose which counter this phone is for");
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     setMessage("");
@@ -972,7 +1030,8 @@ export default function App() {
         undefined,
         phonePrintsBill,
         { name: customerName, phone: customerPhone },
-        [...seenIds, ...sentIds]
+        [...seenIds, ...sentIds],
+        billCounter
       );
 
       let printNote = "";
@@ -997,6 +1056,7 @@ export default function App() {
           packagingFee: settled.packagingFee,
           total: settled.total,
           payMethod: method,
+          counter: billCounter,
         });
         printNote = printed.printed
           ? " · bill printed"
@@ -1094,10 +1154,20 @@ export default function App() {
     );
   }
 
+  function chooseCounter(counter: BillCounter) {
+    saveBillCounter(counter);
+    setPhoneCounter(counter);
+    setFloorTab(counter);
+    setError("");
+  }
+
   if (screen.name === "printers") {
     return (
       <PrinterSettings
+        palaceOnly={palaceOnly}
         onBack={() => {
+          const chosen = loadBillCounter();
+          if (chosen && chosen !== phoneCounter) chooseCounter(chosen);
           setScreen({ name: "floor" });
         }}
       />
@@ -1105,12 +1175,14 @@ export default function App() {
   }
 
   if (screen.name === "floor") {
-    const viewingPaid = paidTakeaways.find((row) => row.id === viewPaidId);
+    const viewingPaid = palaceOnly
+      ? undefined
+      : paidTakeaways.find((row) => row.id === viewPaidId);
     return (
       <div className="shell">
         <header className="topbar floor-top">
           <div className="floor-title">
-            <strong>Sama Mandi</strong>
+            <strong>{palaceOnly ? "Sama Palace" : "Sama Mandi"}</strong>
             <span className="muted">
               {session.name} · {session.role}
               {floorSyncAt
@@ -1137,23 +1209,25 @@ export default function App() {
             >
               Printers
             </button>
-            <button
-              type="button"
-              className="ghost takeaway-btn"
-              onClick={() => {
-                setCart([]);
-                setSearch("");
-                setCustomerName("");
-                setCustomerPhone("");
-                setPackagingInput(DEFAULT_PACKAGING);
-                setOrder(null);
-                setMessage("");
-                setError("");
-                setScreen({ name: "takeaway" });
-              }}
-            >
-              Takeaway
-            </button>
+            {!palaceOnly && !outletUnknown && (
+              <button
+                type="button"
+                className="ghost takeaway-btn"
+                onClick={() => {
+                  setCart([]);
+                  setSearch("");
+                  setCustomerName("");
+                  setCustomerPhone("");
+                  setPackagingInput(DEFAULT_PACKAGING);
+                  setOrder(null);
+                  setMessage("");
+                  setError("");
+                  setScreen({ name: "takeaway" });
+                }}
+              >
+                Takeaway
+              </button>
+            )}
             <button type="button" className="ghost logout-btn" onClick={logout}>
               Logout
             </button>
@@ -1167,19 +1241,29 @@ export default function App() {
           </div>
         )}
         <div className="floor">
-          {(() => {
+          {!billCounter ? (
+            <BillCounterPicker value="" onChange={chooseCounter} />
+          ) : (() => {
             const ps = loadPrinterSettings();
             return (
               <p className="hint">
-                Kitchen: {printerLabel(ps.kitchen)} · Bill:{" "}
-                {printerLabel(ps.counter)}
+                Kitchen:{" "}
+                {ps.kitchen.type === "none" ? "Sama Mandi" : printerLabel(ps.kitchen)} · Bill:{" "}
+                {ps.counter.type === "none"
+                  ? `${billCounterName(billCounter)} counter`
+                  : printerLabel(ps.counter)}
               </p>
             );
           })()}
-          {areas.length === 0 && (
+          {(areas.length === 0 || outletUnknown) && (
             <p className="hint">Waiting for live tables from Firebase…</p>
           )}
-          {hasPalaceFloor && (
+          {palaceOnly && areas.length > 0 && !hasPalaceFloor && (
+            <p className="hint">
+              No Sama Palace tables yet. Add them in Settings on the PC.
+            </p>
+          )}
+          {hasPalaceFloor && !palaceOnly && !outletUnknown && (
             <div className="floor-tabs">
               {[
                 { id: OWN_SOURCE_ID, label: "Sama Mandi" },
@@ -1202,7 +1286,7 @@ export default function App() {
               collect from Sama Palace.
             </p>
           )}
-          {!isPalaceFloor(shownFloor) && (
+          {shownFloor === OWN_SOURCE_ID && (
             <section className="area">
               <h2>Live takeaways</h2>
               {takeaways.length + paidTakeaways.length === 0 ? (
@@ -1558,6 +1642,16 @@ export default function App() {
             </button>
             <div className="pay-block">
               <h3>Print &amp; settle</h3>
+              {billCounter ? (
+                <p className="hint">
+                  Bill prints at:{" "}
+                  {loadPrinterSettings().counter.type === "none"
+                    ? `${billCounterName(billCounter)} counter`
+                    : printerLabel(loadPrinterSettings().counter)}
+                </p>
+              ) : (
+                <BillCounterPicker value="" onChange={chooseCounter} />
+              )}
               {palaceTable ? (
                 <div className="pay-row single">
                   <button

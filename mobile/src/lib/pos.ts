@@ -862,7 +862,9 @@ export async function settleCloudOrder(
   billPrinted = false,
   customer?: { name?: string; phone?: string },
   /** Lines the cashier saw. If another device changed them, nothing is settled. */
-  seenItemIds?: string[]
+  seenItemIds?: string[],
+  /** Counter PC that should print this bill */
+  printStation?: string
 ) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);
@@ -892,6 +894,7 @@ export async function settleCloudOrder(
       status: "SETTLED",
       payMethod,
       billPrinted,
+      printStation: printStation || undefined,
       settledAt: new Date().toISOString(),
       updatedAt: Date.now(),
     };

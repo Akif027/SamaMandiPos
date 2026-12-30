@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import {
+  claimCloudKot,
   subscribeOpenKitchenOrders,
   subscribeSettledOrders,
   type CloudOrder,
@@ -16,6 +17,7 @@ import {
   saveKotPrintedSeen,
 } from "@/lib/kotPrintSeen";
 import { needsKitchenPrint } from "@/lib/kitchenPrint";
+import { printsKotHere, readPrintStation } from "@/lib/printStation";
 
 function notify(message: string, kind: "ok" | "bad" = "bad") {
   if (typeof window === "undefined") return;
@@ -61,23 +63,32 @@ export function CloudKotAutoPrint() {
     const loadSettings = () => fetch("/api/settings")
       .then((r) => r.json())
       .then((data) => {
-        const s = data.settings || {};
-        enabledRef.current = s["printer.enabled"] !== "0";
+        const s = data.settings;
+        if (!s) return false;
+        // The Sama Palace counter leaves kitchen tickets to the Sama Mandi PC
+        enabledRef.current =
+          s["printer.enabled"] !== "0" && printsKotHere(readPrintStation(s["printer.station"]));
         outletRef.current = {
           name: s["outlet.name"] || "Sama Mandi",
           address: s["outlet.address"] || "",
           contact: s["outlet.contact"] || "",
         };
         printerRef.current = s["printer.kitchen"] || "";
+        return true;
       })
-      .catch(() => undefined);
+      .catch(() => false);
+
+    const retryLater = () => setTimeout(() => void drainQueue(), 5000);
 
     async function drainQueue() {
-      if (printingRef.current) return;
+      if (printingRef.current || !queueRef.current.length) return;
       printingRef.current = true;
       try {
         // Read again each time, so a change in Settings applies straight away
-        await loadSettings();
+        if (!(await loadSettings())) {
+          retryLater();
+          return;
+        }
         while (queueRef.current.length) {
           const seen = loadKotPrintedSeen();
           const order = queueRef.current.shift()!;
@@ -99,7 +110,7 @@ export function CloudKotAutoPrint() {
 
           if (!freshIds.length) continue;
 
-          const items = (order.items || []).filter((i) =>
+          const wanted = (order.items || []).filter((i) =>
             freshIds.includes(`${order.id}:${i.id}`)
           );
 
@@ -108,10 +119,22 @@ export function CloudKotAutoPrint() {
             // does not print old tickets
             markKotItemsPrinted(
               order.id,
-              items.map((i) => i.id)
+              wanted.map((i) => i.id)
             );
             continue;
           }
+
+          const wantedIds = wanted.map((i) => i.id);
+          let items: typeof wanted;
+          try {
+            items = await claimCloudKot(order.id, wantedIds);
+          } catch {
+            queueRef.current.unshift(order);
+            retryLater();
+            return;
+          }
+          markKotItemsPrinted(order.id, wantedIds);
+          if (!items.length) continue;
 
           const html = kitchenTicketHtml({
             outlet: outletRef.current,
@@ -136,11 +159,6 @@ export function CloudKotAutoPrint() {
               items,
               notes: order.notes,
             })
-          );
-
-          markKotItemsPrinted(
-            order.id,
-            items.map((i) => i.id)
           );
 
           if (result.ok) {

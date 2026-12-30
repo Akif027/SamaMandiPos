@@ -17,7 +17,10 @@ import {
   subscribeCloudFloor,
   type CloudOrder,
 } from "@/lib/cloud/pos";
+import Link from "next/link";
+import { claimCloudKot } from "@/lib/cloud/pos";
 import { subscribeCloudMenu } from "@/lib/cloud/menu";
+import { printsKotHere, readPrintStation } from "@/lib/printStation";
 import { cloudError } from "@/lib/cloud/core";
 import { LiveTakeaways } from "@/components/LiveTakeaways";
 import { SourceTag } from "@/components/SourceTag";
@@ -184,6 +187,8 @@ export function PosTerminal({
     counter: "",
     kitchen: "",
     enabled: true,
+    kitchenHere: true,
+    stationChosen: true,
   });
   const [outlet, setOutlet] = useState({
     name: "Sama Mandi",
@@ -201,6 +206,8 @@ export function PosTerminal({
       counter: s["printer.counter"] || "",
       kitchen: s["printer.kitchen"] || "",
       enabled: s["printer.enabled"] !== "0",
+      kitchenHere: printsKotHere(readPrintStation(s["printer.station"])),
+      stationChosen: !!s["printer.station"],
     });
     setOutlet({
       name: s["outlet.name"] || "Sama Mandi",
@@ -698,7 +705,7 @@ export function PosTerminal({
     items: OrderItemRow[];
   }, onlyNew?: OrderItemRow[]) {
     const requested = onlyNew?.length ? onlyNew : order.items;
-    const items = (requested || []).filter((item) => needsKitchenPrint(item));
+    let items = (requested || []).filter((item) => needsKitchenPrint(item));
     // Mark every line, including drinks, so auto-print does not send them later
     if (order.id && requested?.length) {
       markKotItemsPrinted(
@@ -707,11 +714,21 @@ export function PosTerminal({
       );
     }
     if (!items.length) return;
-    if (useCloud && !printers.enabled) {
+    if (useCloud && (!printers.enabled || !printers.kitchenHere)) {
       // The PC with the printer prints this from Firebase. Give it a moment to
       // see the KOT, since a bill paid straight away leaves the kitchen list.
       await new Promise((resolve) => setTimeout(resolve, 1500));
       return;
+    }
+    if (useCloud && order.id) {
+      // Reserve these lines so no other PC prints the same ticket. If that
+      // fails, printing here is still better than losing the ticket.
+      const won = await claimCloudKot(order.id, items.map((i) => i.id)).catch(() => null);
+      if (won) {
+        const ids = new Set(won.map((i) => i.id));
+        items = items.filter((i) => ids.has(i.id));
+        if (!items.length) return;
+      }
     }
     const html = kitchenTicketHtml({
       outlet,
@@ -1186,6 +1203,15 @@ export function PosTerminal({
             )}
             {syncError && (
               <p className="mt-1 text-sm text-[var(--danger)]">{syncError}</p>
+            )}
+            {useCloud && canReprint && printers.enabled && !printers.stationChosen && (
+              <p className="mt-1 text-sm font-semibold text-amber-600">
+                Choose which counter this PC prints for in{" "}
+                <Link href="/settings" className="underline">
+                  Settings
+                </Link>
+                , so phone bills print in the right place.
+              </p>
             )}
           </div>
           {(!palace || canReprint) && (

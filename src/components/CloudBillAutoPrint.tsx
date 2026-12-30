@@ -3,12 +3,14 @@
 import { useEffect, useRef } from "react";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import {
+  claimCloudBill,
   subscribeSettledOrders,
   type CloudOrder,
 } from "@/lib/cloud/pos";
 import { counterBillHtmlWithQr, printHtml } from "@/lib/print";
 import { buildBillTicket } from "@/lib/escpos";
 import { paymentQrRaster } from "@/lib/paymentQr";
+import { printsBillHere, readPrintStation, type PrintStation } from "@/lib/printStation";
 import {
   isFirstPrintSession,
   loadBillPrintedSeen,
@@ -33,6 +35,7 @@ export function CloudBillAutoPrint() {
   });
   const printerRef = useRef("");
   const enabledRef = useRef(true);
+  const stationRef = useRef<PrintStation>("ALL");
 
   useEffect(() => {
     if (!isFirebaseConfigured()) return;
@@ -46,31 +49,50 @@ export function CloudBillAutoPrint() {
     const loadSettings = () => fetch("/api/settings")
       .then((r) => r.json())
       .then((data) => {
-        const s = data.settings || {};
+        const s = data.settings;
+        if (!s) return false;
         enabledRef.current = s["printer.enabled"] !== "0";
+        stationRef.current = readPrintStation(s["printer.station"]);
         outletRef.current = {
           name: s["outlet.name"] || "Sama Mandi",
           address: s["outlet.address"] || "",
           contact: s["outlet.contact"] || "",
         };
         printerRef.current = s["printer.counter"] || "";
+        return true;
       })
-      .catch(() => undefined);
+      .catch(() => false);
+
+    const retryLater = () => setTimeout(() => void drainQueue(), 5000);
 
     async function drainQueue() {
-      if (printingRef.current) return;
+      if (printingRef.current || !queueRef.current.length) return;
       printingRef.current = true;
       try {
         // Read again each time, so a change in Settings applies straight away
-        await loadSettings();
+        if (!(await loadSettings())) {
+          retryLater();
+          return;
+        }
         while (queueRef.current.length) {
           const seen = loadBillPrintedSeen();
           const order = queueRef.current.shift()!;
           if (seen.has(order.id) || order.billPrinted) continue;
-          if (!enabledRef.current) {
+          if (!enabledRef.current || !printsBillHere(stationRef.current, order)) {
             markBillPrinted(order.id); // another PC prints it
             continue;
           }
+
+          let mine: boolean;
+          try {
+            mine = await claimCloudBill(order.id);
+          } catch {
+            queueRef.current.unshift(order);
+            retryLater();
+            return;
+          }
+          markBillPrinted(order.id);
+          if (!mine) continue;
 
           const html = await counterBillHtmlWithQr({
             outlet: outletRef.current,
@@ -123,7 +145,6 @@ export function CloudBillAutoPrint() {
               qrRaster: await paymentQrRaster(),
             })
           );
-          markBillPrinted(order.id);
 
           if (!result.ok) {
             console.warn("Auto bill print failed:", result.error);

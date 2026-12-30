@@ -820,3 +820,7 @@ textarea {
     border-left: 1px solid var(--line);
   }
 }
+
+.mode-row.two {
+  grid-template-columns: 1fr 1fr;
+}

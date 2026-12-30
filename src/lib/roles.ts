@@ -16,7 +16,7 @@ export function canDeleteBills(role: string) {
   return role === "OWNER";
 }
 
-/** Which business a manager looks after. */
+/** Which business a staff member works for. Saved as `managerOutlet` for every role. */
 export const MANAGER_OUTLETS = [
   { id: OWN_SOURCE_ID as string, name: "Sama Mandi" },
   { id: PALACE_FLOOR as string, name: "Sama Palace" },
@@ -24,6 +24,11 @@ export const MANAGER_OUTLETS = [
 
 export function isManagerOutlet(value: unknown): value is string {
   return MANAGER_OUTLETS.some((o) => o.id === value);
+}
+
+/** Everyone except the Owner, who looks after both, can be given an outlet. */
+export function hasStaffOutlet(role: string) {
+  return role !== "OWNER";
 }
 
 export function managerOutletName(value?: string | null) {

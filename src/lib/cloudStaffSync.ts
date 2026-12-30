@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { ALL_ROLES, isManagerOutlet } from "./roles";
+import { ALL_ROLES, hasStaffOutlet, isManagerOutlet } from "./roles";
 import type { Role } from "./types";
 
 /**
@@ -22,7 +22,7 @@ export type SharedStaff = {
   name: string;
   phone: string;
   role: Role;
-  /** SAMA_MANDI or SAMA_PALACE for managers; empty until the Owner picks one */
+  /** SAMA_MANDI or SAMA_PALACE for any staff member; empty until the Owner picks one */
   managerOutlet: string;
   active: boolean;
   pinHash: string;
@@ -62,7 +62,7 @@ function fromRest(d: RestDoc): SharedStaff {
     name: text("name"),
     phone: text("phone"),
     role,
-    managerOutlet: role === "MANAGER" && isManagerOutlet(outlet) ? outlet : "",
+    managerOutlet: hasStaffOutlet(role) && isManagerOutlet(outlet) ? outlet : "",
     active: f.active?.booleanValue !== false,
     pinHash: text("pinHash"),
   };

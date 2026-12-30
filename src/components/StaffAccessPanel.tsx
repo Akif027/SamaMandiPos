@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ALL_ROLES, MANAGER_OUTLETS, managerOutletName } from "@/lib/roles";
+import { ALL_ROLES, hasStaffOutlet, MANAGER_OUTLETS, managerOutletName } from "@/lib/roles";
 import { PALACE_FLOOR } from "@/lib/sources";
 import { SourceTag } from "@/components/SourceTag";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
@@ -17,7 +17,8 @@ type Staff = {
 };
 
 const EMPTY_FORM = { name: "", phone: "", role: "WAITER" as Role, managerOutlet: "", pin: "" };
-const OUTLET_HELP = "A Sama Palace manager can delete settled bills from Sama Palace tables in Reports.";
+const STAFF_HELP = "Sama Palace staff see only Sama Palace tables on the phone app.";
+const OUTLET_HELP = `${STAFF_HELP} A Sama Palace manager can also delete settled bills from Sama Palace tables in Reports.`;
 
 async function postStaff(body: Record<string, unknown>) {
   try {
@@ -122,7 +123,7 @@ export function StaffAccessPanel() {
       setMessage(
         !ok
           ? data.error || "Could not change role"
-          : role === "MANAGER"
+          : role === "MANAGER" && !data.user.managerOutlet
             ? `${data.user.name} is now MANAGER. Choose whether they manage Sama Mandi or Sama Palace`
             : `${data.user.name} is now ${role}`
       );
@@ -138,9 +139,13 @@ export function StaffAccessPanel() {
       const { ok, data } = await postStaff({ action: "update", id: user.id, managerOutlet });
       setMessage(
         !ok
-          ? data.error || "Could not change the manager's outlet"
+          ? data.error || "Could not change the outlet"
+          : user.role !== "MANAGER"
+            ? managerOutlet === PALACE_FLOOR
+              ? `${user.name} now works for Sama Palace and sees only Sama Palace tables on the phone`
+              : `${user.name} ${managerOutlet ? "now works for Sama Mandi and" : "has no outlet and"} sees both floors on the phone`
           : managerOutlet === PALACE_FLOOR
-            ? `${user.name} is now a Sama Palace manager and can delete settled Sama Palace table bills`
+            ? `${user.name} is now a Sama Palace manager, sees only Sama Palace tables on the phone and can delete settled Sama Palace table bills`
             : `${user.name} is now a Sama Mandi manager and cannot delete settled bills`
       );
       await load();
@@ -209,17 +214,19 @@ export function StaffAccessPanel() {
             placeholder="4-digit login PIN"
             className="h-12 rounded-xl border border-[var(--line)] px-3"
           />
-          {form.role === "MANAGER" && (
+          {hasStaffOutlet(form.role) && (
             <div className="space-y-1 md:col-span-2">
               <label className="block space-y-1">
-                <span className="text-sm font-semibold">Manager of</span>
+                <span className="text-sm font-semibold">
+                  {form.role === "MANAGER" ? "Manager of" : "Works for"}
+                </span>
                 <select
                   value={form.managerOutlet}
                   onChange={(e) => setForm((f) => ({ ...f, managerOutlet: e.target.value }))}
                   className="block h-12 w-full rounded-xl border border-[var(--line)] px-3"
                 >
-                  <option value="" disabled>
-                    Choose Sama Mandi or Sama Palace
+                  <option value="" disabled={form.role === "MANAGER"}>
+                    {form.role === "MANAGER" ? "Choose Sama Mandi or Sama Palace" : "Not set (both floors)"}
                   </option>
                   {MANAGER_OUTLETS.map((o) => (
                     <option key={o.id} value={o.id}>
@@ -228,7 +235,9 @@ export function StaffAccessPanel() {
                   ))}
                 </select>
               </label>
-              <p className="text-sm text-[var(--muted)]">{OUTLET_HELP}</p>
+              <p className="text-sm text-[var(--muted)]">
+                {form.role === "MANAGER" ? OUTLET_HELP : STAFF_HELP}
+              </p>
             </div>
           )}
         </div>
@@ -244,8 +253,10 @@ export function StaffAccessPanel() {
       <div className="card-surface overflow-hidden">
         <div className="border-b border-[var(--line)] px-4 py-3">
           <div className="font-bold">Team</div>
-          {users.some((u) => u.role === "MANAGER") && (
-            <p className="text-sm text-[var(--muted)]">{OUTLET_HELP}</p>
+          {users.some((u) => hasStaffOutlet(u.role)) && (
+            <p className="text-sm text-[var(--muted)]">
+              {users.some((u) => u.role === "MANAGER") ? OUTLET_HELP : STAFF_HELP}
+            </p>
           )}
         </div>
         {users.map((u) => (
@@ -256,7 +267,7 @@ export function StaffAccessPanel() {
             <div>
               <div className="font-semibold">
                 {u.name}{" "}
-                {u.role === "MANAGER" && u.managerOutlet && (
+                {hasStaffOutlet(u.role) && u.managerOutlet && (
                   <>
                     <SourceTag source={u.managerOutlet} />{" "}
                   </>
@@ -270,16 +281,16 @@ export function StaffAccessPanel() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {u.role === "MANAGER" && (
+              {hasStaffOutlet(u.role) && (
                 <select
-                  aria-label={`Outlet managed by ${u.name}`}
+                  aria-label={`Outlet for ${u.name}`}
                   value={u.managerOutlet || ""}
                   disabled={busy}
                   onChange={(e) => void changeOutlet(u, e.target.value)}
                   className="h-10 rounded-lg border border-[var(--line)] px-2 text-sm"
                 >
-                  <option value="" disabled>
-                    Choose outlet
+                  <option value="" disabled={u.role === "MANAGER"}>
+                    {u.role === "MANAGER" ? "Choose outlet" : "Not set (both floors)"}
                   </option>
                   {MANAGER_OUTLETS.map((o) => (
                     <option key={o.id} value={o.id}>

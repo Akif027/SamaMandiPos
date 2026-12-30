@@ -50,3 +50,27 @@ export function printerLabel(link: PrinterLink): string {
   }
   return "Not set";
 }
+
+/** The counter PC that prints bills settled on this phone. */
+export type BillCounter = "SAMA_MANDI" | "SAMA_PALACE";
+
+export const BILL_COUNTERS: Array<{ id: BillCounter; name: string }> = [
+  { id: "SAMA_MANDI", name: "Sama Mandi" },
+  { id: "SAMA_PALACE", name: "Sama Palace" },
+];
+
+// Kept apart from the session, so it survives logging out
+const COUNTER_KEY = "sama_mobile_bill_counter";
+
+export function loadBillCounter(): BillCounter | "" {
+  const value = localStorage.getItem(COUNTER_KEY);
+  return BILL_COUNTERS.find((c) => c.id === value)?.id || "";
+}
+
+export function saveBillCounter(counter: BillCounter) {
+  localStorage.setItem(COUNTER_KEY, counter);
+}
+
+export function billCounterName(counter: string) {
+  return BILL_COUNTERS.find((c) => c.id === counter)?.name || "";
+}

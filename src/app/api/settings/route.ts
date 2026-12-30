@@ -6,6 +6,7 @@ const SETTING_KEYS = [
   "printer.counter",
   "printer.kitchen",
   "printer.enabled",
+  "printer.station",
   "outlet.name",
   "outlet.address",
   "outlet.contact",
@@ -16,6 +17,8 @@ const DEFAULTS: Record<string, string> = {
   "printer.counter": "",
   "printer.kitchen": "",
   "printer.enabled": "1",
+  // Empty until someone picks a counter. Until then it prints for both.
+  "printer.station": "",
   "outlet.name": "Sama Mandi",
   "outlet.address": "",
   "outlet.contact": "",

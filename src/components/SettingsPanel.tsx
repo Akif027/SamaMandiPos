@@ -23,6 +23,7 @@ import {
   type LayoutChange,
 } from "@/lib/cloud/layout";
 import { saveCloudHeader } from "@/lib/cloud/outlet";
+import { PRINT_STATIONS, readPrintStation, type PrintStation } from "@/lib/printStation";
 import { OWN_SOURCE_ID, PALACE_FLOOR, isPalaceFloor } from "@/lib/sources";
 import { Pencil, RotateCcw, Trash2, X } from "lucide-react";
 
@@ -167,6 +168,7 @@ export function SettingsPanel() {
   const [counterPrinter, setCounterPrinter] = useState("");
   const [kitchenPrinter, setKitchenPrinter] = useState("");
   const [printingOn, setPrintingOn] = useState(true);
+  const [station, setStation] = useState<PrintStation>("ALL");
   const [outletName, setOutletName] = useState("Sama Mandi");
   const [outletAddress, setOutletAddress] = useState("");
   const [outletContact, setOutletContact] = useState("");
@@ -208,6 +210,7 @@ export function SettingsPanel() {
     setCounterPrinter(s["printer.counter"] || "");
     setKitchenPrinter(s["printer.kitchen"] || "");
     setPrintingOn(s["printer.enabled"] !== "0");
+    setStation(readPrintStation(s["printer.station"]));
   }, [loadHeader, loadTables]);
 
   useEffect(() => {
@@ -388,6 +391,7 @@ export function SettingsPanel() {
             "printer.counter": counterPrinter,
             "printer.kitchen": kitchenPrinter,
             "printer.enabled": printingOn ? "1" : "0",
+            "printer.station": station,
             "outlet.name": outletName.trim() || "Sama Mandi",
             "outlet.address": outletAddress.trim(),
             "outlet.contact": outletContact.trim(),
@@ -489,11 +493,40 @@ export function SettingsPanel() {
           <span>
             <span className="block font-semibold">Print KOTs and bills on this PC</span>
             <span className="text-[var(--muted)]">
-              Turn this on for one PC only, the one with the printer. It prints orders from
-              every phone and PC, so a second one would print everything twice.
+              Turn this on for each PC that has a printer. Turn it off on PCs without one.
             </span>
           </span>
         </label>
+        {useCloud && printingOn && (
+          <div className="space-y-2 text-sm">
+            <div id="print-station" className="font-semibold">
+              This PC prints for
+            </div>
+            <div role="radiogroup" aria-labelledby="print-station" className="grid gap-2 sm:grid-cols-3">
+              {PRINT_STATIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={station === option.id}
+                  onClick={() => setStation(option.id)}
+                  className={`touch-btn text-sm ${
+                    station === option.id
+                      ? "bg-[var(--brand)] text-white"
+                      : "border border-[var(--line)] bg-white"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[var(--muted)]">
+              {PRINT_STATIONS.find((option) => option.id === station)?.help}
+              {station !== "ALL" &&
+                " Choose the counter on each phone too, under Printers. Bills settled on this PC itself still print here."}
+            </p>
+          </div>
+        )}
         <div className="grid gap-3 md:grid-cols-2">
           <PrinterChoice
             label="Counter / bill printer"
