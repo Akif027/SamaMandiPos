@@ -14,6 +14,7 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { getFirebaseDb, isFirebaseConfigured, OUTLET_ID } from "./firebase";
+import { OWN_SOURCE_ID } from "./sources";
 
 export type CloudOrderItem = {
   id: string;
@@ -90,6 +91,8 @@ export type CloudCategory = {
 export type FloorArea = {
   id: string;
   name: string;
+  /** SAMA_MANDI, or SAMA_PALACE for tables inside Sama Palace */
+  floor: string;
   tables: Array<{
     id: string;
     name: string;
@@ -262,6 +265,7 @@ function buildAreas(
     .map((area) => ({
       id: area.id,
       name: String(area.data.name || ""),
+      floor: String(area.data.floor || OWN_SOURCE_ID),
       tables: tableDocs
         .filter((t) => t.data.areaId === area.id && t.data.active !== false)
         .sort((a, b) => Number(a.data.sortOrder || 0) - Number(b.data.sortOrder || 0))
@@ -626,6 +630,86 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
     };
     tx.set(ref, stripUndefined(updated));
     return { cleared: false as const, order: updated };
+  });
+}
+
+const OPEN_STATUSES = ["OPEN", "KOT_SENT", "READY", "BILLED"];
+
+function isOpenDineIn(order: { type?: unknown; status?: unknown }) {
+  return order.type === "DINE_IN" && OPEN_STATUSES.includes(String(order.status));
+}
+
+/**
+ * Move a running order to a free table on the same floor. Items, status and
+ * `updatedAt` stay as they are, so the kitchen keeps its place in the queue
+ * and no ticket is printed again.
+ * Keep in sync with src/lib/cloud/pos.ts.
+ */
+export async function shiftCloudOrder(
+  orderId: string,
+  fromTableId: string,
+  toTableId: string
+) {
+  const db = dbOrThrow();
+  if (fromTableId === toTableId) throw new Error("Pick a different table");
+
+  const takenMessage = (name: string) => `${name || "That table"} was just taken. Pick another table.`;
+  // Transactions cannot run queries, so look for a running order first
+  const targetSnap = await getDocsFromServer(
+    query(oCol(db, "orders"), where("tableId", "==", toTableId))
+  );
+  const taken = targetSnap.docs.find((d) => isOpenDineIn(d.data()));
+  if (taken) throw new Error(takenMessage(String(taken.data().tableName || "")));
+
+  const ref = oDoc(db, "orders", orderId);
+  const toRef = oDoc(db, "tables", toTableId);
+  return runTransaction(db, async (tx) => {
+    const [snap, fromSnap, toSnap] = await Promise.all([
+      tx.get(ref),
+      tx.get(oDoc(db, "tables", fromTableId)),
+      tx.get(toRef),
+    ]);
+    if (!snap.exists()) throw new Error("Order not found");
+    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
+    if (!isOpenDineIn(order)) throw new Error("This bill is already closed");
+    if (order.tableId !== fromTableId) {
+      throw new Error(`This order was already shifted to ${order.tableName || "another table"}`);
+    }
+
+    const target = toSnap.data();
+    if (!target || target.active === false || !target.areaId) {
+      throw new Error("That table is no longer available");
+    }
+    const targetName = String(target.name || "");
+    if (String(target.status || "FREE") !== "FREE") throw new Error(takenMessage(targetName));
+
+    const fromAreaId = String(fromSnap.data()?.areaId || "");
+    const [fromArea, toArea] = await Promise.all([
+      fromAreaId ? tx.get(oDoc(db, "areas", fromAreaId)) : null,
+      tx.get(oDoc(db, "areas", String(target.areaId))),
+    ]);
+    if (!toArea.exists() || toArea.data().active === false) {
+      throw new Error("That table is no longer available");
+    }
+    const fromFloor = String(fromArea?.data()?.floor || OWN_SOURCE_ID);
+    const toFloor = String(toArea.data().floor || OWN_SOURCE_ID);
+    if (fromFloor !== toFloor) {
+      throw new Error("Orders cannot shift between Sama Mandi and Sama Palace tables");
+    }
+
+    // Writing currentOrderId below makes two shifts onto one table collide,
+    // and the one that retries sees the other order here
+    const claimed = target.currentOrderId ? String(target.currentOrderId) : "";
+    if (claimed && claimed !== orderId) {
+      const other = (await tx.get(oDoc(db, "orders", claimed))).data();
+      if (other && other.tableId === toTableId && isOpenDineIn(other)) {
+        throw new Error(takenMessage(targetName));
+      }
+    }
+
+    tx.update(ref, { tableId: toTableId, tableName: targetName });
+    tx.set(toRef, { currentOrderId: orderId }, { merge: true });
+    return { ...order, tableId: toTableId, tableName: targetName };
   });
 }
 

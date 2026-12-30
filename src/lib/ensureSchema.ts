@@ -22,6 +22,11 @@ const ADDED_COLUMNS = [
     column: "printKitchen",
     definition: "BOOLEAN NOT NULL DEFAULT true",
   },
+  {
+    table: "Area",
+    column: "floor",
+    definition: `TEXT NOT NULL DEFAULT 'SAMA_MANDI'`,
+  },
 ];
 
 const ADDED_TABLES = [
@@ -83,4 +88,53 @@ export async function ensureSchema() {
       `ALTER TABLE "${table}" ADD COLUMN "${column}" ${definition}`
     );
   }
+  // Tidying demo data must never stop the app from starting
+  await removeSampleStock().catch((e) => console.error("Could not clear sample stock", e));
+}
+
+/** Demo stock that early installs came with: [name, unit, alert, cost]. */
+const SAMPLE_STOCK: Array<[string, string, number, number]> = [
+  ["Basmati Rice", "kg", 10, 90],
+  ["Chicken", "kg", 8, 180],
+  ["Mutton", "kg", 5, 650],
+  ["Mandi Spice Mix", "kg", 1, 400],
+  ["Takeaway Boxes", "pcs", 40, 8],
+];
+const SAMPLES_CLEARED = "inventory.samplesCleared";
+
+/**
+ * Clear the demo stock once, so inventory starts empty. Anything the owner
+ * added, edited or bought is kept.
+ */
+async function removeSampleStock() {
+  const tables = await prisma.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'Setting'`
+  );
+  if (!tables.length) return;
+  if (await prisma.setting.findUnique({ where: { key: SAMPLES_CLEARED } })) return;
+
+  const untouched = await prisma.rawMaterial.findMany({
+    where: {
+      OR: SAMPLE_STOCK.map(([name, unit, lowStockAlert, costPerUnit]) => ({
+        name,
+        unit,
+        lowStockAlert,
+        costPerUnit,
+      })),
+      purchaseItems: { none: {} },
+      // Demo items only ever had their opening stock and old test sales
+      movements: { none: { type: { notIn: ["OPENING", "SALE"] } } },
+    },
+    select: { id: true },
+  });
+  const ids = untouched.map((m) => m.id);
+  await prisma.$transaction([
+    prisma.recipeIngredient.deleteMany({ where: { rawMaterialId: { in: ids } } }),
+    prisma.stockMovement.deleteMany({ where: { rawMaterialId: { in: ids } } }),
+    prisma.rawMaterial.deleteMany({ where: { id: { in: ids } } }),
+    prisma.supplier.deleteMany({
+      where: { name: "City Meat Mart", phone: "9876543210", purchases: { none: {} } },
+    }),
+    prisma.setting.create({ data: { key: SAMPLES_CLEARED, value: "1" } }),
+  ]);
 }

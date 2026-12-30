@@ -4,6 +4,7 @@ import { getSession } from "@/lib/auth";
 import { canTrackPay } from "@/lib/roles";
 import { todayBusinessDate } from "@/lib/utils";
 import {
+  clearPendingUnlock,
   isPendingUnlocked,
   pendingPin,
   setPendingUnlocked,
@@ -90,6 +91,11 @@ export async function POST(req: Request) {
     amount?: number;
     totalDebt?: number;
   };
+
+  if (body.action === "lock") {
+    await clearPendingUnlock();
+    return NextResponse.json({ ok: true });
+  }
 
   if (body.action === "unlock") {
     const pin = String(body.pin || "").trim();

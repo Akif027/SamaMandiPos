@@ -96,6 +96,18 @@
       "namedRegex": "^/api/reports/day\\-end(?:/)?$"
     },
     {
+      "page": "/api/reports/income",
+      "regex": "^/api/reports/income(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/reports/income(?:/)?$"
+    },
+    {
+      "page": "/api/reports/stock",
+      "regex": "^/api/reports/stock(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/reports/stock(?:/)?$"
+    },
+    {
       "page": "/api/salary",
       "regex": "^/api/salary(?:/)?$",
       "routeKeys": {},

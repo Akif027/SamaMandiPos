@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession, canManage } from "@/lib/auth";
+import { OWN_SOURCE_ID, PALACE_FLOOR } from "@/lib/sources";
 
 const OPEN = ["OPEN", "KOT_SENT", "READY", "BILLED"];
 
@@ -30,6 +31,10 @@ export async function GET(req: Request) {
 
 function fail(error: string, status = 400) {
   return NextResponse.json({ error }, { status });
+}
+
+function floorOf(value: unknown) {
+  return value === PALACE_FLOOR ? PALACE_FLOOR : OWN_SOURCE_ID;
 }
 
 function seats(value: unknown) {
@@ -62,7 +67,11 @@ export async function POST(req: Request) {
     const name = String(body.name || "").trim();
     if (!name) return fail("Area name required");
     const area = await prisma.area.create({
-      data: { name, sortOrder: (await prisma.area.count()) + 1 },
+      data: {
+        name,
+        floor: floorOf(body.floor),
+        sortOrder: (await prisma.area.count()) + 1,
+      },
     });
     return NextResponse.json({ area });
   }
@@ -70,7 +79,10 @@ export async function POST(req: Request) {
   if (action === "updateArea") {
     const name = String(body.name || "").trim();
     if (!body.id || !name) return fail("Area name required");
-    const area = await prisma.area.update({ where: { id: body.id }, data: { name } });
+    const area = await prisma.area.update({
+      where: { id: body.id },
+      data: { name, ...(body.floor ? { floor: floorOf(body.floor) } : {}) },
+    });
     return NextResponse.json({ area });
   }
 

@@ -42,6 +42,7 @@ export function canUseKitchen(role: string) {
 export function navForRole(role: string) {
   return [
     { href: "/pos", label: "POS", show: canUsePos(role) },
+    { href: "/palace", label: "Sama Palace", show: canUsePos(role) },
     { href: "/menu", label: "Menu", show: canEditMenu(role) },
     { href: "/kitchen", label: "Kitchen", show: canUseKitchen(role) },
     { href: "/inventory", label: "Inventory", show: canViewInventory(role) },

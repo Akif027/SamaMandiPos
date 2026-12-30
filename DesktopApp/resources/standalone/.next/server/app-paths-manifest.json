@@ -10,6 +10,8 @@
   "/api/orders/route": "app/api/orders/route.js",
   "/api/pending-payment/route": "app/api/pending-payment/route.js",
   "/api/reports/day-end/route": "app/api/reports/day-end/route.js",
+  "/api/reports/income/route": "app/api/reports/income/route.js",
+  "/api/reports/stock/route": "app/api/reports/stock/route.js",
   "/api/salary/route": "app/api/salary/route.js",
   "/api/settings/route": "app/api/settings/route.js",
   "/api/staff/route": "app/api/staff/route.js",

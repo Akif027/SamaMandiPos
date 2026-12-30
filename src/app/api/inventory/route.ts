@@ -1,18 +1,49 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession, canManage } from "@/lib/auth";
-import { getLowStockItems } from "@/lib/inventory";
+import { getLowStockItems, loadStockDays, loadStockLedger, readStockDay } from "@/lib/inventory";
+import { isEditableMove, roundQty, stampForDay, stockKind } from "@/lib/stockLedger";
 
 function isAmount(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-export async function GET() {
+function fail(error: string, status = 400) {
+  return NextResponse.json({ error }, { status });
+}
+
+const MOVE_TYPES = new Map([
+  ["STOCK_IN", "STOCK_IN"],
+  ["USAGE", "USAGE"],
+  ["WASTAGE", "WASTAGE"],
+  // Older pages sent "Add stock" as an adjustment
+  ["ADJUSTMENT", "STOCK_IN"],
+]);
+
+function cleanNote(value: unknown) {
+  return String(value || "").trim().slice(0, 200) || null;
+}
+
+function findActive(id: unknown) {
+  return prisma.rawMaterial.findFirst({ where: { id: String(id || ""), active: true } });
+}
+
+export async function GET(req: Request) {
   const session = await getSession();
   if (!session || !canManage(session.role)) {
     return NextResponse.json({ error: "Not allowed" }, { status: 403 });
   }
-  const [materials, suppliers, purchases, lowStock, recipes] = await Promise.all([
+  const params = new URL(req.url).searchParams;
+  const month = params.get("month");
+  if (month) {
+    const day = readStockDay(month);
+    if (!day) return fail("Choose a date up to today");
+    return NextResponse.json({ days: await loadStockDays(day) });
+  }
+  const date = readStockDay(params.get("date"));
+  if (!date) return fail("Choose a date up to today");
+
+  const [materials, suppliers, purchases, lowStock, recipes, ledger, days] = await Promise.all([
     prisma.rawMaterial.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
     prisma.supplier.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
     prisma.purchase.findMany({
@@ -28,9 +59,20 @@ export async function GET() {
         ingredients: { include: { rawMaterial: true } },
       },
     }),
+    loadStockLedger(date, date),
+    loadStockDays(date),
   ]);
 
-  return NextResponse.json({ materials, suppliers, purchases, lowStock, recipes });
+  return NextResponse.json({
+    date,
+    materials,
+    suppliers,
+    purchases,
+    lowStock,
+    recipes,
+    ...ledger,
+    days,
+  });
 }
 
 export async function POST(req: Request) {
@@ -61,6 +103,7 @@ export async function POST(req: Request) {
     ) {
       return NextResponse.json({ error: "Enter valid numbers" }, { status: 400 });
     }
+    if (id && !(await findActive(id))) return fail("This item no longer exists", 404);
 
     const active = await prisma.rawMaterial.findMany({ where: { active: true } });
     if (
@@ -77,7 +120,7 @@ export async function POST(req: Request) {
       const saved = before
         ? await tx.rawMaterial.update({ where: { id: before.id }, data })
         : await tx.rawMaterial.create({ data });
-      const change = currentStock - (before?.currentStock ?? 0);
+      const change = roundQty(currentStock - (before?.currentStock ?? 0));
       if (change) {
         await tx.stockMovement.create({
           data: {
@@ -95,22 +138,35 @@ export async function POST(req: Request) {
     return NextResponse.json({ material });
   }
 
+  if (action === "deleteMaterial") {
+    const material = await findActive(body.id);
+    if (!material) return fail("This item no longer exists", 404);
+    // Hidden rather than erased, so past days and purchases keep their history
+    await prisma.$transaction([
+      prisma.rawMaterial.update({ where: { id: material.id }, data: { active: false } }),
+      prisma.recipeIngredient.deleteMany({ where: { rawMaterialId: material.id } }),
+    ]);
+    return NextResponse.json({ ok: true });
+  }
+
   if (action === "markOutOfStock") {
-    const { rawMaterialId } = body as { rawMaterialId: string };
+    const found = await findActive(body.rawMaterialId);
+    if (!found) return fail("This item no longer exists", 404);
     const material = await prisma.$transaction(async (tx) => {
       const before = await tx.rawMaterial.findUniqueOrThrow({
-        where: { id: rawMaterialId },
+        where: { id: found.id },
       });
       await tx.stockMovement.create({
         data: {
-          rawMaterialId,
+          rawMaterialId: found.id,
           type: "ADJUSTMENT",
           quantity: -before.currentStock,
+          unitCost: before.costPerUnit,
           note: "Marked out of stock",
         },
       });
       return tx.rawMaterial.update({
-        where: { id: rawMaterialId },
+        where: { id: found.id },
         data: { currentStock: 0 },
       });
     });
@@ -118,38 +174,79 @@ export async function POST(req: Request) {
   }
 
   if (action === "adjustStock") {
-    const { rawMaterialId, quantity, note, type, costPerUnit } = body as {
-      rawMaterialId: string;
-      quantity: number;
-      note?: string;
-      type: "ADJUSTMENT" | "WASTAGE" | "OPENING";
-      costPerUnit?: number;
-    };
-    if (!Number.isFinite(quantity) || !quantity) {
-      return NextResponse.json({ error: "Enter a quantity" }, { status: 400 });
-    }
+    const { quantity, costPerUnit } = body as { quantity: number; costPerUnit?: number };
+    const type = MOVE_TYPES.get(String(body.type));
+    if (!type) return fail("Unknown stock change");
+    if (!isAmount(quantity) || !roundQty(quantity)) return fail("Enter a quantity");
+    const day = readStockDay(body.date);
+    if (!day) return fail("Choose a date up to today");
+    const found = await findActive(body.rawMaterialId);
+    if (!found) return fail("This item no longer exists", 404);
 
-    const qty = type === "WASTAGE" ? -Math.abs(quantity) : quantity;
+    const qty = type === "STOCK_IN" ? roundQty(quantity) : -roundQty(quantity);
+    if (qty < 0 && roundQty(found.currentStock + qty) < 0) {
+      return fail(`Only ${roundQty(Math.max(0, found.currentStock))} ${found.unit} in stock`);
+    }
+    const newCost = type === "STOCK_IN" && isAmount(costPerUnit) && costPerUnit > 0;
     const [material] = await prisma.$transaction([
       prisma.rawMaterial.update({
-        where: { id: rawMaterialId },
+        where: { id: found.id },
         data: {
           currentStock: { increment: qty },
           // A blank cost keeps the old one
-          ...(isAmount(costPerUnit) && costPerUnit > 0 ? { costPerUnit } : {}),
+          ...(newCost ? { costPerUnit } : {}),
         },
       }),
       prisma.stockMovement.create({
         data: {
-          rawMaterialId,
+          rawMaterialId: found.id,
           type,
           quantity: qty,
-          note: note || type,
+          unitCost: newCost ? costPerUnit : found.costPerUnit,
+          note: cleanNote(body.note),
+          createdAt: stampForDay(day),
         },
       }),
     ]);
 
     return NextResponse.json({ material });
+  }
+
+  if (action === "updateEntry" || action === "deleteEntry") {
+    const move = await prisma.stockMovement.findUnique({
+      where: { id: String(body.id || "") },
+      include: { rawMaterial: true },
+    });
+    if (!move || !move.rawMaterial.active) return fail("This entry no longer exists", 404);
+    if (!isEditableMove(move)) return fail("This entry cannot be changed");
+
+    const kind = stockKind(move);
+    const removing = action === "deleteEntry";
+    if (!removing && (!isAmount(body.quantity) || !roundQty(body.quantity))) {
+      return fail("Enter a quantity");
+    }
+    const qty = removing ? 0 : roundQty(body.quantity) * (kind === "added" ? 1 : -1);
+    const change = qty - move.quantity;
+    if (change < 0 && roundQty(move.rawMaterial.currentStock + change) < 0) {
+      return fail("That would take the stock below zero");
+    }
+    await prisma.$transaction([
+      prisma.rawMaterial.update({
+        where: { id: move.rawMaterialId },
+        data: { currentStock: { increment: change } },
+      }),
+      removing
+        ? prisma.stockMovement.delete({ where: { id: move.id } })
+        : prisma.stockMovement.update({
+            where: { id: move.id },
+            data: {
+              type: kind === "added" ? "STOCK_IN" : move.type,
+              quantity: qty,
+              note: cleanNote(body.note),
+            },
+          }),
+    ]);
+    return NextResponse.json({ ok: true });
   }
 
   if (action === "purchase") {
@@ -163,16 +260,34 @@ export async function POST(req: Request) {
     if (!items?.length) {
       return NextResponse.json({ error: "Add purchase items" }, { status: 400 });
     }
+    if (items.some((i) => !isAmount(i.quantity) || !i.quantity || !isAmount(i.unitCost))) {
+      return fail("Enter valid numbers");
+    }
+    const day = readStockDay(body.date);
+    if (!day) return fail("Choose a date up to today");
+    const createdAt = stampForDay(day);
+    for (const i of items) {
+      if (!(await findActive(i.rawMaterialId))) return fail("This item no longer exists", 404);
+    }
 
     const total = items.reduce((s, i) => s + i.quantity * i.unitCost, 0);
+    const supplierName = String(body.supplierName || "").trim();
 
     const purchase = await prisma.$transaction(async (tx) => {
+      let supplier = supplierId || null;
+      if (!supplier && supplierName) {
+        const known = (await tx.supplier.findMany({ where: { active: true } })).find(
+          (s) => s.name.toLowerCase() === supplierName.toLowerCase()
+        );
+        supplier = (known || (await tx.supplier.create({ data: { name: supplierName } }))).id;
+      }
       const p = await tx.purchase.create({
         data: {
-          supplierId: supplierId || null,
+          supplierId: supplier,
           invoiceNo,
           notes,
           total,
+          createdAt,
           items: {
             create: items.map((i) => ({
               rawMaterialId: i.rawMaterialId,
@@ -186,7 +301,7 @@ export async function POST(req: Request) {
       });
 
       for (const i of items) {
-        await tx.rawMaterial.update({
+        const material = await tx.rawMaterial.update({
           where: { id: i.rawMaterialId },
           data: {
             currentStock: { increment: i.quantity },
@@ -199,9 +314,10 @@ export async function POST(req: Request) {
             rawMaterialId: i.rawMaterialId,
             type: "PURCHASE",
             quantity: i.quantity,
-            unitCost: i.unitCost,
+            unitCost: i.unitCost || material.costPerUnit,
             purchaseId: p.id,
-            note: invoiceNo || "Purchase",
+            note: invoiceNo ? `Purchase · ${invoiceNo}` : "Purchase",
+            createdAt,
           },
         });
       }

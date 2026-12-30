@@ -13,13 +13,16 @@ import { StaffAccessPanel } from "@/components/StaffAccessPanel";
 import { FirebaseSyncPanel } from "@/components/FirebaseSyncPanel";
 import { UpdatePanel } from "@/components/UpdatePanel";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { SourceTag } from "@/components/SourceTag";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import { loadBusyTableIds, syncCloudFloor } from "@/lib/cloud/pos";
+import { OWN_SOURCE_ID, PALACE_FLOOR, isPalaceFloor } from "@/lib/sources";
 import { Pencil, Trash2 } from "lucide-react";
 
 type Area = {
   id: string;
   name: string;
+  floor?: string;
   tables: Array<{ id: string; name: string; capacity: number; status: string }>;
 };
 
@@ -140,6 +143,7 @@ function PrinterChoice({
 export function SettingsPanel() {
   const [areas, setAreas] = useState<Area[]>([]);
   const [areaName, setAreaName] = useState("");
+  const [areaFloor, setAreaFloor] = useState<string>(OWN_SOURCE_ID);
   const [selectedArea, setSelectedArea] = useState("");
   const [count, setCount] = useState(4);
   const [prefix, setPrefix] = useState("T");
@@ -159,6 +163,7 @@ export function SettingsPanel() {
     id: string;
     name: string;
     capacity: string;
+    floor?: string;
   } | null>(null);
 
   const load = useCallback(async () => {
@@ -224,12 +229,18 @@ export function SettingsPanel() {
 
   async function addArea() {
     if (!areaName.trim()) return;
-    const error = await changeLayout({ action: "addArea", name: areaName.trim() });
+    const error = await changeLayout({
+      action: "addArea",
+      name: areaName.trim(),
+      floor: areaFloor,
+    });
     if (error) {
       setMessage(error);
       return;
     }
-    setMessage(`Area "${areaName.trim()}" added`);
+    setMessage(
+      `Area "${areaName.trim()}" added${isPalaceFloor(areaFloor) ? " to Sama Palace" : ""}`
+    );
     setAreaName("");
   }
 
@@ -249,7 +260,12 @@ export function SettingsPanel() {
     if (!editing) return;
     const error = await changeLayout(
       editing.kind === "area"
-        ? { action: "updateArea", id: editing.id, name: editing.name }
+        ? {
+            action: "updateArea",
+            id: editing.id,
+            name: editing.name,
+            floor: editing.floor,
+          }
         : {
             action: "updateTable",
             id: editing.id,
@@ -459,6 +475,29 @@ export function SettingsPanel() {
             placeholder="e.g. Rooftop"
             className="h-12 w-full rounded-xl border border-[var(--line)] px-3"
           />
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { id: OWN_SOURCE_ID, label: "Sama Mandi" },
+              { id: PALACE_FLOOR, label: "Sama Palace" },
+            ].map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setAreaFloor(f.id)}
+                className={`touch-btn text-sm ${
+                  areaFloor === f.id
+                    ? "bg-[var(--brand)] text-white"
+                    : "border border-[var(--line)] bg-white"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-[var(--muted)]">
+            Sama Palace areas show under the Sama Palace tab. Their bills go to
+            Reports as money to collect from Sama Palace.
+          </p>
           <button
             disabled={busy}
             onClick={() => void addArea()}
@@ -478,6 +517,7 @@ export function SettingsPanel() {
             {areas.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
+                {isPalaceFloor(a.floor) ? " (Sama Palace)" : ""}
               </option>
             ))}
           </select>
@@ -526,6 +566,7 @@ export function SettingsPanel() {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="font-semibold">
                 {area.name}{" "}
+                {isPalaceFloor(area.floor) && <SourceTag source={PALACE_FLOOR} />}{" "}
                 <span className="text-sm font-normal text-[var(--muted)]">
                   ({area.tables.length} tables)
                 </span>
@@ -534,12 +575,18 @@ export function SettingsPanel() {
                 <button
                   disabled={busy}
                   onClick={() =>
-                    setEditing({ kind: "area", id: area.id, name: area.name, capacity: "" })
+                    setEditing({
+                      kind: "area",
+                      id: area.id,
+                      name: area.name,
+                      capacity: "",
+                      floor: area.floor || OWN_SOURCE_ID,
+                    })
                   }
                   className="touch-btn flex h-10 items-center gap-1 border border-[var(--line)] bg-white px-3 text-sm"
                 >
                   <Pencil size={14} />
-                  Rename
+                  Edit
                 </button>
                 <button
                   disabled={busy}
@@ -591,7 +638,7 @@ export function SettingsPanel() {
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
           <div className="card-surface w-full max-w-sm space-y-3 p-4">
             <h3 className="text-lg font-bold">
-              {editing.kind === "area" ? "Rename area" : "Edit table"}
+              {editing.kind === "area" ? "Edit area" : "Edit table"}
             </h3>
             <label className="block text-sm">
               <span className="font-semibold">Name</span>
@@ -602,6 +649,30 @@ export function SettingsPanel() {
                 autoFocus
               />
             </label>
+            {editing.kind === "area" && (
+              <div className="space-y-1 text-sm">
+                <span className="font-semibold">Floor</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: OWN_SOURCE_ID, label: "Sama Mandi" },
+                    { id: PALACE_FLOOR, label: "Sama Palace" },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setEditing({ ...editing, floor: f.id })}
+                      className={`touch-btn text-sm ${
+                        editing.floor === f.id
+                          ? "bg-[var(--brand)] text-white"
+                          : "border border-[var(--line)] bg-white"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {editing.kind === "table" && (
               <label className="block text-sm">
                 <span className="font-semibold">Seats</span>

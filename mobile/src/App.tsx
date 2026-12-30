@@ -9,6 +9,7 @@ import {
   removeCloudOrderItem,
   setCloudBillPrinted,
   settleCloudOrder,
+  shiftCloudOrder,
   subscribeCloudFloor,
   type CloudCategory,
   type CloudMenuItem,
@@ -30,7 +31,13 @@ import {
 import { loadPrinterSettings, printerLabel } from "./lib/printerSettings";
 import { PrinterSettings } from "./PrinterSettings";
 import { applyTheme, readTheme, type ThemeName } from "./theme";
-import { getSource } from "./lib/sources";
+import {
+  getSource,
+  isPalaceFloor,
+  OWN_SOURCE_ID,
+  PALACE_FLOOR,
+  PALACE_PAY,
+} from "./lib/sources";
 import "./App.css";
 
 type CartLine = {
@@ -140,8 +147,12 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [floorSyncAt, setFloorSyncAt] = useState<number | null>(null);
   const [takeaways, setTakeaways] = useState<CloudOrder[]>([]);
+  const [floorTab, setFloorTab] = useState<string>(OWN_SOURCE_ID);
   const [lastAdded, setLastAdded] = useState("");
   const [theme, setTheme] = useState<ThemeName>(() => readTheme());
+  const [shiftOpen, setShiftOpen] = useState(false);
+  const [shiftTargetId, setShiftTargetId] = useState<string | null>(null);
+  const [shiftError, setShiftError] = useState("");
   const cartLinesRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(false);
 
@@ -178,6 +189,10 @@ export default function App() {
         screen.name === "printers";
       (window as Window & { __samaBackHandled?: boolean }).__samaBackHandled = handled;
       if (!handled) return;
+      if (shiftOpen) {
+        if (!busyRef.current) setShiftOpen(false);
+        return;
+      }
       if (cart.length && !window.confirm("Leave this order? Unsent items will be cleared.")) {
         return;
       }
@@ -187,7 +202,7 @@ export default function App() {
     };
     window.addEventListener("sama-back", onBack);
     return () => window.removeEventListener("sama-back", onBack);
-  }, [screen.name, cart.length]);
+  }, [screen.name, cart.length, shiftOpen]);
 
   useEffect(() => {
     if (!session) return;
@@ -278,12 +293,28 @@ export default function App() {
   // When Firebase floor updates, refresh the open order panel from live data
   useEffect(() => {
     if (!openTableId) return;
-    const table = areas
-      .flatMap((a) => a.tables)
-      .find((t) => t.id === openTableId);
+    const allTables = areas.flatMap((a) => a.tables);
+    const table = allTables.find((t) => t.id === openTableId);
     // Floor has not arrived yet — keep the screen the waiter already opened
     if (!table) return;
     const running = table.orders?.[0];
+    // The counter shifted this order to another table — follow it there
+    if (openOrderId && running?.id !== openOrderId) {
+      const movedTo = allTables.find(
+        (t) => t.id !== openTableId && t.orders?.[0]?.id === openOrderId
+      );
+      if (movedTo) {
+        setScreen({
+          name: "order",
+          tableId: movedTo.id,
+          tableName: movedTo.name,
+          orderId: openOrderId,
+        });
+        setShiftOpen(false);
+        setMessage(`Order shifted from ${openTableName} to ${movedTo.name}`);
+        return;
+      }
+    }
     if (!running) return;
 
     setOrder({
@@ -334,6 +365,30 @@ export default function App() {
     Math.max(0, (order?.subtotal || 0) - (order?.discount || 0)) +
     cartTotal +
     packaging;
+  const hasPalaceFloor = areas.some((a) => isPalaceFloor(a.floor));
+  const shownFloor = hasPalaceFloor ? floorTab : OWN_SOURCE_ID;
+  const floorAreas = areas.filter((a) => (a.floor || OWN_SOURCE_ID) === shownFloor);
+  const palaceTable =
+    screen.name === "order" &&
+    areas.some(
+      (a) =>
+        isPalaceFloor(a.floor) && a.tables.some((t) => t.id === screen.tableId)
+    );
+  // Orders stay on their own floor, since that decides who takes the payment
+  const freeAreas = areas
+    .filter((a) => isPalaceFloor(a.floor) === palaceTable)
+    .map((a) => ({
+      ...a,
+      tables: a.tables.filter(
+        (t) => t.id !== openTableId && !t.orders[0] && t.status === "FREE"
+      ),
+    }))
+    .filter((a) => a.tables.length > 0);
+  // Drops the pick if that table gets taken while the list is open
+  const shiftTarget =
+    freeAreas.flatMap((a) => a.tables).find((t) => t.id === shiftTargetId) ||
+    null;
+  const canShift = screen.name === "order" && (!!order || cart.length > 0);
 
   async function onLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -385,6 +440,7 @@ export default function App() {
   }
 
   function openTable(table: FloorArea["tables"][number]) {
+    setShiftOpen(false);
     setCart([]);
     setLastAdded("");
     setSearch("");
@@ -418,6 +474,43 @@ export default function App() {
       tableName: table.name,
       orderId: running?.id,
     });
+  }
+
+  function openShift() {
+    setShiftTargetId(null);
+    setShiftError("");
+    setShiftOpen(true);
+  }
+
+  async function shiftTable() {
+    if (screen.name !== "order" || !shiftTarget || busyRef.current) return;
+    const from = { id: screen.tableId, name: screen.tableName };
+    const to = shiftTarget;
+    const orderId = screen.orderId || order?.id;
+
+    busyRef.current = true;
+    setBusy(true);
+    setShiftError("");
+    try {
+      if (orderId) {
+        const moved = await shiftCloudOrder(orderId, from.id, to.id);
+        setOrder(moved);
+        setAreas((prev) =>
+          applyOrderToFloor(clearTableOnFloor(prev, from.id), moved, to.id, to.name)
+        );
+      }
+      // Unsent items stay in the cart and move along
+      setScreen({ name: "order", tableId: to.id, tableName: to.name, orderId });
+      setShiftOpen(false);
+      setError("");
+      setMessage(`Order shifted from ${from.name} to ${to.name}`);
+    } catch (err) {
+      setShiftTargetId(null);
+      setShiftError(err instanceof Error ? err.message : "Could not shift the order");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   }
 
   function addItem(item: CloudMenuItem, variantId?: string) {
@@ -996,31 +1089,56 @@ export default function App() {
           {areas.length === 0 && (
             <p className="hint">Waiting for live tables from Firebase…</p>
           )}
-          <section className="area">
-            <h2>Open takeaways</h2>
-            {takeaways.length === 0 ? (
-              <p className="hint">No takeaway waiting for payment</p>
-            ) : (
-              <div className="table-grid">
-                {takeaways.map((order) => (
-                  <button
-                    key={order.id}
-                    type="button"
-                    className="table-tile busy"
-                    onClick={() => openTakeawayOrder(order)}
-                  >
-                    <span className="table-name">
-                      Token {order.tokenNumber || order.orderNumber}
-                    </span>
-                    <span className="table-meta">
-                      #{order.orderNumber} · {money(order.total)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-          {areas.map((area) => (
+          {hasPalaceFloor && (
+            <div className="floor-tabs">
+              {[
+                { id: OWN_SOURCE_ID, label: "Sama Mandi" },
+                { id: PALACE_FLOOR, label: "Sama Palace" },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={shownFloor === f.id ? "active" : ""}
+                  onClick={() => setFloorTab(f.id)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {isPalaceFloor(shownFloor) && (
+            <p className="hint">
+              Sama Palace takes the payment. Bills here go to Reports as money to
+              collect from Sama Palace.
+            </p>
+          )}
+          {!isPalaceFloor(shownFloor) && (
+            <section className="area">
+              <h2>Open takeaways</h2>
+              {takeaways.length === 0 ? (
+                <p className="hint">No takeaway waiting for payment</p>
+              ) : (
+                <div className="table-grid">
+                  {takeaways.map((order) => (
+                    <button
+                      key={order.id}
+                      type="button"
+                      className="table-tile busy"
+                      onClick={() => openTakeawayOrder(order)}
+                    >
+                      <span className="table-name">
+                        Token {order.tokenNumber || order.orderNumber}
+                      </span>
+                      <span className="table-meta">
+                        #{order.orderNumber} · {money(order.total)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+          {floorAreas.map((area) => (
             <section key={area.id} className="area">
               <h2>{area.name}</h2>
               <div className="table-grid">
@@ -1054,11 +1172,13 @@ export default function App() {
   }
 
   const title =
-    screen.name === "takeaway" ? "Takeaway" : `Table ${screen.tableName}`;
+    screen.name === "takeaway"
+      ? "Takeaway"
+      : `${palaceTable ? "Sama Palace" : "Table"} ${screen.tableName}`;
 
   return (
     <div className="shell order-shell">
-      <header className="topbar">
+      <header className="topbar order-top">
         <button
           type="button"
           className="ghost"
@@ -1073,17 +1193,29 @@ export default function App() {
           ← Floor
         </button>
         <strong>{title}</strong>
-        <button
-          type="button"
-          className="ghost"
-          onClick={() => {
-            const next = theme === "dark" ? "light" : "dark";
-            applyTheme(next);
-            setTheme(next);
-          }}
-        >
-          {theme === "dark" ? "Light" : "Dark"}
-        </button>
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => {
+              const next = theme === "dark" ? "light" : "dark";
+              applyTheme(next);
+              setTheme(next);
+            }}
+          >
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
+          {canShift && (
+            <button
+              type="button"
+              className="ghost shift-btn"
+              disabled={busy}
+              onClick={openShift}
+            >
+              Shift Table
+            </button>
+          )}
+        </div>
       </header>
 
       {message && <div className="banner ok">{message}</div>}
@@ -1281,40 +1413,133 @@ export default function App() {
             </button>
             <div className="pay-block">
               <h3>Print &amp; settle</h3>
-              <div className="pay-row">
-                <button
-                  type="button"
-                  className="settle"
-                  disabled={busy || (!order && !cart.length)}
-                  onClick={() => void printAndSettle("CASH")}
-                >
-                  Print &amp; settle
-                  <small>Cash</small>
-                </button>
-                <button
-                  type="button"
-                  className="settle"
-                  disabled={busy || (!order && !cart.length)}
-                  onClick={() => void printAndSettle("UPI")}
-                >
-                  Print &amp; settle
-                  <small>UPI</small>
-                </button>
-                <button
-                  type="button"
-                  className="settle"
-                  disabled={busy || (!order && !cart.length)}
-                  onClick={() => void printAndSettle("CARD")}
-                >
-                  Print &amp; settle
-                  <small>Card</small>
-                </button>
-              </div>
+              {palaceTable ? (
+                <div className="pay-row single">
+                  <button
+                    type="button"
+                    className="settle"
+                    disabled={busy || (!order && !cart.length)}
+                    onClick={() => void printAndSettle(PALACE_PAY)}
+                  >
+                    Print &amp; settle
+                    <small>Due from Sama Palace</small>
+                  </button>
+                </div>
+              ) : (
+                <div className="pay-row">
+                  <button
+                    type="button"
+                    className="settle"
+                    disabled={busy || (!order && !cart.length)}
+                    onClick={() => void printAndSettle("CASH")}
+                  >
+                    Print &amp; settle
+                    <small>Cash</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="settle"
+                    disabled={busy || (!order && !cart.length)}
+                    onClick={() => void printAndSettle("UPI")}
+                  >
+                    Print &amp; settle
+                    <small>UPI</small>
+                  </button>
+                  <button
+                    type="button"
+                    className="settle"
+                    disabled={busy || (!order && !cart.length)}
+                    onClick={() => void printAndSettle("CARD")}
+                  >
+                    Print &amp; settle
+                    <small>Card</small>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
           </div>
         </aside>
       </div>
+
+      {shiftOpen && canShift && (
+        <div className="shift-overlay">
+          <div
+            className="shift-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="shift-title"
+          >
+            <div>
+              <h3 id="shift-title">Shift order from {openTableName}</h3>
+              <p className="hint">Pick a free table. All items move with the order.</p>
+            </div>
+            <div className="shift-list">
+              {freeAreas.length === 0 ? (
+                <p className="hint shift-empty">
+                  No free tables right now. A table shows up here once it is free.
+                </p>
+              ) : (
+                freeAreas.map((area) => (
+                  <section key={area.id} className="area">
+                    <h2>{area.name}</h2>
+                    <div className="table-grid">
+                      {area.tables.map((table) => {
+                        const picked = table.id === shiftTarget?.id;
+                        return (
+                          <button
+                            key={table.id}
+                            type="button"
+                            disabled={busy}
+                            aria-pressed={picked}
+                            className={`table-tile ${picked ? "busy" : "free"}`}
+                            onClick={() => {
+                              setShiftTargetId(table.id);
+                              setShiftError("");
+                            }}
+                          >
+                            <span className="table-name">{table.name}</span>
+                            <span className="table-meta">
+                              {picked ? "Selected" : `${table.capacity} seats`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))
+              )}
+            </div>
+            {(shiftError || (shiftTargetId && !shiftTarget && !busy)) && (
+              <div className="err" role="alert">
+                {shiftError || "That table was just taken. Pick another table."}
+              </div>
+            )}
+            <div className="shift-actions">
+              <button
+                type="button"
+                className="ghost"
+                disabled={busy}
+                onClick={() => setShiftOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || !shiftTarget}
+                onClick={() => void shiftTable()}
+              >
+                {busy
+                  ? "Shifting…"
+                  : shiftTarget
+                    ? `Shift to ${shiftTarget.name}`
+                    : "Pick a table"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

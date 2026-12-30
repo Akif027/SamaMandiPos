@@ -295,6 +295,82 @@ export async function POST(req: Request) {
     return NextResponse.json({ order: updated });
   }
 
+  if (action === "shiftTable") {
+    const orderId = String(body.orderId || "");
+    const fromTableId = String(body.fromTableId || "");
+    const toTableId = String(body.toTableId || "");
+    if (!orderId || !fromTableId || !toTableId || fromTableId === toTableId) {
+      return NextResponse.json({ error: "Pick a different table" }, { status: 400 });
+    }
+    const open = ["OPEN", "KOT_SENT", "READY", "BILLED"];
+
+    const result = await prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        include: { table: { include: { area: true } } },
+      });
+      if (!order || order.type !== "DINE_IN" || !order.table || !open.includes(order.status)) {
+        return { error: "This bill is already closed" };
+      }
+      if (order.tableId !== fromTableId) {
+        return { error: `This order was already shifted to ${order.table.name}` };
+      }
+      const target = await tx.diningTable.findUnique({
+        where: { id: toTableId },
+        include: { area: true },
+      });
+      if (!target || !target.active || !target.area.active) {
+        return { error: "That table is no longer available" };
+      }
+      if (target.area.floor !== order.table.area.floor) {
+        return { error: "Orders cannot shift between Sama Mandi and Sama Palace tables" };
+      }
+      const running = await tx.order.count({
+        where: { tableId: toTableId, type: "DINE_IN", status: { in: open } },
+      });
+      // Claiming only a FREE table means two shifts cannot land on the same one
+      const claimed = running
+        ? { count: 0 }
+        : await tx.diningTable.updateMany({
+            where: { id: toTableId, status: "FREE" },
+            data: { status: "OCCUPIED" },
+          });
+      if (!claimed.count) {
+        return { error: `${target.name} was just taken. Pick another table.` };
+      }
+
+      const moved = await tx.order.update({
+        where: { id: orderId },
+        data: { tableId: toTableId },
+        include: { items: true, table: true },
+      });
+      const left = await tx.order.count({
+        where: { tableId: fromTableId, type: "DINE_IN", status: { in: open } },
+      });
+      if (!left) {
+        await tx.diningTable.update({
+          where: { id: fromTableId },
+          data: { status: "FREE" },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: session.id,
+          action: "ORDER_SHIFT_TABLE",
+          entity: "Order",
+          entityId: orderId,
+          details: `#${order.orderNumber} ${order.table.name} -> ${target.name}`,
+        },
+      });
+      return { order: moved };
+    });
+
+    if ("error" in result) {
+      return NextResponse.json({ error: result.error }, { status: 409 });
+    }
+    return NextResponse.json({ order: result.order });
+  }
+
   if (action === "markReady") {
     const { orderId, itemId } = body as { orderId: string; itemId?: string };
     const current = await prisma.order.findUnique({ where: { id: orderId } });
@@ -317,7 +393,7 @@ export async function POST(req: Request) {
   if (action === "settle") {
     const { orderId, method, amount, reference, payments } = body as {
       orderId: string;
-      method?: "CASH" | "UPI" | "CARD" | "SPLIT";
+      method?: "CASH" | "UPI" | "CARD" | "SPLIT" | "PALACE";
       amount?: number;
       reference?: string;
       payments?: Array<{ method: "CASH" | "UPI" | "CARD"; amount: number; reference?: string }>;

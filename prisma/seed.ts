@@ -81,35 +81,7 @@ async function main() {
 
   await replaceMenu(prisma);
 
-  const rice = await prisma.rawMaterial.create({
-    data: { name: "Basmati Rice", unit: "kg", currentStock: 50, lowStockAlert: 10, costPerUnit: 90 },
-  });
-  const chicken = await prisma.rawMaterial.create({
-    data: { name: "Chicken", unit: "kg", currentStock: 30, lowStockAlert: 8, costPerUnit: 180 },
-  });
-  const mutton = await prisma.rawMaterial.create({
-    data: { name: "Mutton", unit: "kg", currentStock: 15, lowStockAlert: 5, costPerUnit: 650 },
-  });
-  const spices = await prisma.rawMaterial.create({
-    data: { name: "Mandi Spice Mix", unit: "kg", currentStock: 5, lowStockAlert: 1, costPerUnit: 400 },
-  });
-  const boxes = await prisma.rawMaterial.create({
-    data: { name: "Takeaway Boxes", unit: "pcs", currentStock: 200, lowStockAlert: 40, costPerUnit: 8 },
-  });
-
-  await prisma.supplier.create({
-    data: { name: "City Meat Mart", phone: "9876543210" },
-  });
-
-  await prisma.stockMovement.createMany({
-    data: [
-      { rawMaterialId: rice.id, type: "OPENING", quantity: 50, note: "Opening stock" },
-      { rawMaterialId: chicken.id, type: "OPENING", quantity: 30, note: "Opening stock" },
-      { rawMaterialId: mutton.id, type: "OPENING", quantity: 15, note: "Opening stock" },
-      { rawMaterialId: spices.id, type: "OPENING", quantity: 5, note: "Opening stock" },
-      { rawMaterialId: boxes.id, type: "OPENING", quantity: 200, note: "Opening stock" },
-    ],
-  });
+  // Inventory starts empty; the owner adds their own stock
 
   console.log("Sama Mandi POS seeded");
 }

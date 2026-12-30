@@ -605,6 +605,115 @@ html:not([data-theme="dark"]) .banner.bad {
   color: #fff;
 }
 
+.order-top {
+  gap: 8px;
+}
+
+.order-top > strong {
+  min-width: 0;
+  text-align: center;
+}
+
+.order-top .ghost {
+  white-space: nowrap;
+}
+
+.order-top .topbar-actions {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.order-top .shift-btn {
+  background: var(--soft);
+  border-color: var(--brand);
+  color: var(--brand-dark);
+}
+
+.order-top .shift-btn:disabled {
+  opacity: 0.55;
+}
+
+@media (max-width: 420px) {
+  .order-top {
+    padding: 10px;
+  }
+
+  .order-top .ghost {
+    padding: 8px 9px;
+    font-size: 0.85rem;
+  }
+}
+
+.shift-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.shift-sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 85dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  background: var(--surface);
+  border-radius: 20px 20px 0 0;
+}
+
+.shift-sheet h3 {
+  margin: 0 0 4px;
+  font-size: 1.1rem;
+}
+
+.shift-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  gap: 16px;
+}
+
+.shift-list .area h2 {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.shift-list .table-grid {
+  grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+  gap: 8px;
+}
+
+.shift-list .table-tile {
+  padding: 12px 10px;
+  color: var(--ink);
+}
+
+.shift-list .table-tile.free {
+  background: var(--soft-2);
+  border-color: var(--line);
+}
+
+.shift-list .table-tile.busy {
+  color: #fff;
+}
+
+.shift-empty {
+  padding: 24px 8px;
+  text-align: center;
+}
+
+.shift-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
 .pay-row button small {
   font-size: 0.72rem;
   font-weight: 600;

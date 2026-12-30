@@ -14,6 +14,7 @@ import {
   loadCloudMenu,
   removeCloudOrderItem,
   settleCloudOrder,
+  shiftCloudOrder,
   subscribeCloudFloor,
   type CloudOrder,
 } from "@/lib/cloud/pos";
@@ -23,12 +24,19 @@ import { markBillPrinted, markKotItemsPrinted } from "@/lib/kotPrintSeen";
 import { buildBillTicket, buildKitchenTicket } from "@/lib/escpos";
 import { paymentQrRaster } from "@/lib/paymentQr";
 import {
+  OWN_SOURCE_ID,
+  PALACE_PAY,
+  isPalaceFloor,
+  payMethodLabel,
+} from "@/lib/sources";
+import {
   Plus,
   Minus,
   Trash2,
   Search,
   ShoppingBag,
   ArrowLeft,
+  ArrowRightLeft,
   X,
   UtensilsCrossed,
 } from "lucide-react";
@@ -81,7 +89,8 @@ type Table = {
     items: OrderItemRow[];
   }>;
 };
-type Area = { id: string; name: string; tables: Table[] };
+type Area = { id: string; name: string; floor?: string; tables: Table[] };
+type PayMethod = "CASH" | "UPI" | "CARD" | typeof PALACE_PAY;
 type CartLine = {
   key: string;
   menuItemId: string;
@@ -97,6 +106,10 @@ type CartLine = {
 };
 
 type Screen = "tables" | "order";
+
+function isFreeTable(table: Table) {
+  return !table.orders?.[0] && table.status === "FREE";
+}
 
 function linesFromOrderItems(items: OrderItemRow[]): CartLine[] {
   return (items || []).map((item) => ({
@@ -114,7 +127,9 @@ function linesFromOrderItems(items: OrderItemRow[]): CartLine[] {
   }));
 }
 
-export function PosTerminal() {
+/** `floor` picks which tables to show: our own, or the ones inside Sama Palace. */
+export function PosTerminal({ floor = OWN_SOURCE_ID }: { floor?: string }) {
+  const palace = isPalaceFloor(floor);
   const [screen, setScreen] = useState<Screen>("tables");
   const [mode, setMode] = useState<"DINE_IN" | "TAKEAWAY">("DINE_IN");
   const [categories, setCategories] = useState<Category[]>([]);
@@ -138,8 +153,15 @@ export function PosTerminal() {
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [payOpen, setPayOpen] = useState(false);
-  const [payMethod, setPayMethod] = useState<"CASH" | "UPI" | "CARD">("UPI");
+  const [payMethod, setPayMethod] = useState<PayMethod>(
+    palace ? PALACE_PAY : "UPI"
+  );
   const [variantPicker, setVariantPicker] = useState<MenuItem | null>(null);
+  const [shiftOpen, setShiftOpen] = useState(false);
+  const [shiftTargetId, setShiftTargetId] = useState<string | null>(null);
+  const [shiftError, setShiftError] = useState("");
+  // Order open on screen, readable from the Firebase listener
+  const openOrderRef = useRef<{ orderId: string; tableId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [printers, setPrinters] = useState({
@@ -249,6 +271,19 @@ export function PosTerminal() {
         setSyncError("");
         setLastSyncAt(Date.now());
         setAreas(nextAreas as Area[]);
+        // The open order was shifted to another table — keep it open there
+        const open = openOrderRef.current;
+        const holder = open
+          ? nextAreas
+              .flatMap((a) => a.tables)
+              .find((t) => t.orders[0]?.id === open.orderId)
+          : undefined;
+        if (open && holder && holder.id !== open.tableId) {
+          openOrderRef.current = { orderId: open.orderId, tableId: holder.id };
+          setSelectedTable(holder as Table);
+          setShiftOpen(false);
+          return;
+        }
         setSelectedTable((current) => {
           if (!current) return current;
           for (const area of nextAreas) {
@@ -274,6 +309,14 @@ export function PosTerminal() {
       unsub?.();
     };
   }, [loadLocal, loadLocalMenuOnly, loadSettings]);
+
+  const selectedTableId = selectedTable?.id;
+  useEffect(() => {
+    openOrderRef.current =
+      activeOrderId && selectedTableId
+        ? { orderId: activeOrderId, tableId: selectedTableId }
+        : null;
+  }, [activeOrderId, selectedTableId]);
 
   // Keep open order cart in sync when Firebase pushes table/order changes
   useEffect(() => {
@@ -305,6 +348,26 @@ export function PosTerminal() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useCloud, screen, selectedTable, areas]);
+  const floorAreas = useMemo(
+    () => areas.filter((a) => (a.floor || OWN_SOURCE_ID) === floor),
+    [areas, floor]
+  );
+  const freeAreas = useMemo(
+    () =>
+      floorAreas
+        .map((area) => ({
+          ...area,
+          tables: area.tables.filter(
+            (t) => t.id !== selectedTable?.id && isFreeTable(t)
+          ),
+        }))
+        .filter((area) => area.tables.length > 0),
+    [floorAreas, selectedTable?.id]
+  );
+  // Drops the pick if that table gets taken while the list is open
+  const shiftTarget =
+    freeAreas.flatMap((a) => a.tables).find((t) => t.id === shiftTargetId) ||
+    null;
   const pendingLines = useMemo(() => cart.filter((l) => !l.sent), [cart]);
   const sentLines = useMemo(() => cart.filter((l) => l.sent), [cart]);
 
@@ -352,6 +415,7 @@ export function PosTerminal() {
     setCustomerPhone("");
     setActiveOrderId(null);
     setActiveOrderMeta(null);
+    setShiftOpen(false);
   }
 
   function applyOrderToCart(order: {
@@ -414,6 +478,63 @@ export function PosTerminal() {
     setSelectedTable(null);
     resetCart();
     if (!useCloud) void loadLocal();
+  }
+
+  function openShift() {
+    setShiftTargetId(null);
+    setShiftError("");
+    setShiftOpen(true);
+    if (!useCloud) void loadLocal();
+  }
+
+  async function shiftTable() {
+    if (!selectedTable || !shiftTarget || busy) return;
+    const from = selectedTable;
+    const to = shiftTarget;
+    const done = `Order shifted from ${from.name} to ${to.name}`;
+
+    if (!activeOrderId) {
+      // Nothing sent yet, so only the cart moves
+      setSelectedTable(to);
+      setShiftOpen(false);
+      showToast(done);
+      return;
+    }
+
+    setBusy(true);
+    setShiftError("");
+    try {
+      if (useCloud) {
+        // The Firebase listener moves the screen to the new table
+        await shiftCloudOrder(activeOrderId, from.id, to.id);
+      } else {
+        const res = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "shiftTable",
+            orderId: activeOrderId,
+            fromTableId: from.id,
+            toTableId: to.id,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Could not shift the order");
+        // Unsent items and a typed discount stay in the cart and move along
+        setSelectedTable({ ...to, status: "OCCUPIED", orders: [data.order] });
+        void loadLocal();
+      }
+      setShiftOpen(false);
+      showToast(done);
+    } catch (error) {
+      setShiftTargetId(null);
+      setShiftError(
+        error instanceof Error ? error.message : "Could not shift the order"
+      );
+      if (!useCloud) void loadLocal();
+    } finally {
+      setBusy(false);
+    }
   }
 
   function addItem(item: MenuItem, variant?: Variant) {
@@ -967,7 +1088,15 @@ export function PosTerminal() {
       <div className="mx-auto flex h-full min-h-0 w-full max-w-[1600px] flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold">Table View</h1>
+            <h1 className="text-2xl font-bold">
+              {palace ? "Sama Palace tables" : "Table View"}
+            </h1>
+            {palace && (
+              <p className="text-sm font-semibold text-[var(--brand-dark)]">
+                Sama Palace takes the payment. Bills here go to Reports as
+                &quot;Due from Sama Palace&quot;.
+              </p>
+            )}
             <p className="text-sm text-[var(--muted)]">
               {useCloud
                 ? `Firebase live — phone & PC share tables/orders${
@@ -981,15 +1110,17 @@ export function PosTerminal() {
               <p className="mt-1 text-sm text-[var(--danger)]">{syncError}</p>
             )}
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={openTakeaway}
-              className="touch-btn flex items-center gap-2 bg-[var(--accent)] px-5 text-white"
-            >
-              <ShoppingBag size={18} />
-              Takeaway
-            </button>
-          </div>
+          {!palace && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={openTakeaway}
+                className="touch-btn flex items-center gap-2 bg-[var(--accent)] px-5 text-white"
+              >
+                <ShoppingBag size={18} />
+                Takeaway
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
@@ -1008,7 +1139,13 @@ export function PosTerminal() {
         </div>
 
         <div className="pos-scroll flex-1 space-y-6 overflow-y-auto">
-          {areas.map((area) => (
+          {palace && floorAreas.length === 0 && (
+            <div className="card-surface p-6 text-sm text-[var(--muted)]">
+              No Sama Palace tables yet. Go to Settings → Add dining area, pick
+              &quot;Sama Palace&quot;, then add tables to it.
+            </div>
+          )}
+          {floorAreas.map((area) => (
             <section key={area.id}>
               <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-[var(--muted)]">
                 {area.name}
@@ -1037,35 +1174,37 @@ export function PosTerminal() {
             </section>
           ))}
 
-          <section>
-            <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-[var(--muted)]">
-              Open takeaways
-            </h2>
-            {takeaways.length === 0 ? (
-              <p className="text-sm text-[var(--muted)]">No takeaway waiting for payment</p>
-            ) : (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-3">
-                {takeaways.map((order) => (
-                  <button
-                    key={order.id}
-                    onClick={() => openTakeawayOrder(order)}
-                    className="touch-btn flex min-h-[88px] flex-col items-center justify-center border-2 border-[#93c5fd] bg-[#dbeafe] px-2 text-[#1e40af]"
-                  >
-                    <div className="text-base font-bold">
-                      Token {order.tokenNumber || order.orderNumber}
-                    </div>
-                    <div className="text-[11px] opacity-80">
-                      #{order.orderNumber}
-                      {order.customerName ? ` · ${order.customerName}` : ""}
-                    </div>
-                    <div className="mt-1 text-[10px] font-bold">
-                      {formatCurrency(order.total)}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
+          {!palace && (
+            <section>
+              <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-[var(--muted)]">
+                Open takeaways
+              </h2>
+              {takeaways.length === 0 ? (
+                <p className="text-sm text-[var(--muted)]">No takeaway waiting for payment</p>
+              ) : (
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-3">
+                  {takeaways.map((order) => (
+                    <button
+                      key={order.id}
+                      onClick={() => openTakeawayOrder(order)}
+                      className="touch-btn flex min-h-[88px] flex-col items-center justify-center border-2 border-[#93c5fd] bg-[#dbeafe] px-2 text-[#1e40af]"
+                    >
+                      <div className="text-base font-bold">
+                        Token {order.tokenNumber || order.orderNumber}
+                      </div>
+                      <div className="text-[11px] opacity-80">
+                        #{order.orderNumber}
+                        {order.customerName ? ` · ${order.customerName}` : ""}
+                      </div>
+                      <div className="mt-1 text-[10px] font-bold">
+                        {formatCurrency(order.total)}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
         </div>
 
         {toast && (
@@ -1090,7 +1229,7 @@ export function PosTerminal() {
         </button>
         <div className="rounded-xl bg-[var(--brand)] px-4 py-2 text-sm font-bold text-white">
           {mode === "DINE_IN"
-            ? `Dine-in · ${selectedTable?.name || "Table"}`
+            ? `${palace ? "Sama Palace" : "Dine-in"} · ${selectedTable?.name || "Table"}`
             : "Takeaway"}
           {activeOrderMeta?.orderNumber
             ? ` · #${activeOrderMeta.orderNumber}`
@@ -1098,6 +1237,16 @@ export function PosTerminal() {
               ? " · Running order"
               : ""}
         </div>
+        {mode === "DINE_IN" && selectedTable && cart.length > 0 && (
+          <button
+            disabled={busy}
+            onClick={openShift}
+            className="touch-btn ml-auto flex items-center gap-2 bg-[#e8f3f1] px-4 text-[var(--brand-dark)] disabled:opacity-50"
+          >
+            <ArrowRightLeft size={18} />
+            Shift Table
+          </button>
+        )}
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-2 lg:flex-row">
@@ -1385,7 +1534,7 @@ export function PosTerminal() {
                 onClick={() => setPayOpen(true)}
                 className="touch-btn bg-[var(--accent)] text-white"
               >
-                Pay & Print
+                {palace ? "Settle & Print" : "Pay & Print"}
               </button>
             </div>
           </div>
@@ -1424,28 +1573,136 @@ export function PosTerminal() {
         </div>
       )}
 
+      {shiftOpen && selectedTable && cart.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="shift-table-title"
+            className="card-surface flex max-h-[90vh] w-full max-w-2xl flex-col p-4"
+          >
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <div>
+                <h3 id="shift-table-title" className="text-lg font-bold">
+                  Shift order from {selectedTable.name}
+                </h3>
+                <p className="text-sm text-[var(--muted)]">
+                  Pick a free table. All items move with the order.
+                </p>
+              </div>
+              <button
+                disabled={busy}
+                onClick={() => setShiftOpen(false)}
+                className="p-2"
+                aria-label="Close"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="pos-scroll min-h-0 flex-1 space-y-4 overflow-y-auto">
+              {freeAreas.length === 0 ? (
+                <div className="flex h-28 items-center justify-center text-center text-sm text-[var(--muted)]">
+                  No free tables right now. A table shows up here once it is free.
+                </div>
+              ) : (
+                freeAreas.map((area) => (
+                  <section key={area.id}>
+                    <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--muted)]">
+                      {area.name}
+                    </h4>
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(6.5rem,1fr))] gap-2">
+                      {area.tables.map((table) => {
+                        const picked = table.id === shiftTarget?.id;
+                        return (
+                          <button
+                            key={table.id}
+                            disabled={busy}
+                            aria-pressed={picked}
+                            onClick={() => {
+                              setShiftTargetId(table.id);
+                              setShiftError("");
+                            }}
+                            className={`touch-btn flex min-h-[64px] flex-col items-center justify-center border-2 px-2 py-3 ${
+                              picked
+                                ? "bg-[var(--brand)] text-white"
+                                : tableTone(table)
+                            }`}
+                          >
+                            <span className="text-base font-bold">{table.name}</span>
+                            <span className="text-[11px] opacity-80">
+                              {table.capacity} seats
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))
+              )}
+            </div>
+
+            {(shiftError || (shiftTargetId && !shiftTarget && !busy)) && (
+              <p role="alert" className="mt-3 text-sm font-semibold text-[var(--danger)]">
+                {shiftError || "That table was just taken. Pick another table."}
+              </p>
+            )}
+
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                disabled={busy}
+                className="touch-btn border border-[var(--line)] bg-[#f3f4f6]"
+                onClick={() => setShiftOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                disabled={busy || !shiftTarget}
+                className="touch-btn bg-[var(--accent)] px-3 text-white disabled:opacity-50"
+                onClick={() => void shiftTable()}
+              >
+                {busy
+                  ? "Shifting…"
+                  : shiftTarget
+                    ? `Shift to ${shiftTarget.name}`
+                    : "Pick a table"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {payOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
           <div className="card-surface w-full max-w-md p-4">
-            <div className="mb-1 text-lg font-bold">Collect payment</div>
+            <div className="mb-1 text-lg font-bold">
+              {palace ? "Due from Sama Palace" : "Collect payment"}
+            </div>
             <div className="mb-4 text-3xl font-bold text-[var(--brand-dark)]">
               {formatCurrency(total)}
             </div>
-            <div className="mb-4 grid grid-cols-3 gap-2">
-              {(["CASH", "UPI", "CARD"] as const).map((m) => (
-                <button
-                  key={m}
-                  onClick={() => setPayMethod(m)}
-                  className={`touch-btn ${
-                    payMethod === m
-                      ? "bg-[var(--brand)] text-white"
-                      : "border border-[var(--line)] bg-white"
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
+            {palace ? (
+              <p className="mb-4 text-sm text-[var(--muted)]">
+                Sama Palace takes the money from the customer. This bill is
+                saved in Reports so you can collect it from Sama Palace.
+              </p>
+            ) : (
+              <div className="mb-4 grid grid-cols-3 gap-2">
+                {(["CASH", "UPI", "CARD"] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setPayMethod(m)}
+                    className={`touch-btn ${
+                      payMethod === m
+                        ? "bg-[var(--brand)] text-white"
+                        : "border border-[var(--line)] bg-white"
+                    }`}
+                  >
+                    {payMethodLabel(m)}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2">
               <button
                 className="touch-btn border border-[var(--line)]"

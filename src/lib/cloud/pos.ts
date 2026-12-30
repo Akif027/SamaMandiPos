@@ -393,6 +393,20 @@ export async function loadCloudDayOrders(
   return [...byId.values()];
 }
 
+/** Bills settled from the start of `from` to the end of `to` (local dates). */
+export async function loadCloudSettledOrders(from: string, to: string): Promise<CloudOrder[]> {
+  const [fy, fm, fd] = from.split("-").map(Number);
+  const [ty, tm, td] = to.split("-").map(Number);
+  const start = new Date(fy, fm - 1, fd).toISOString();
+  const end = new Date(ty, tm - 1, td + 1).toISOString();
+  const snap = await getDocsFromServer(
+    query(oCol(dbOrThrow(), "orders"), where("settledAt", ">=", start), where("settledAt", "<", end))
+  );
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<CloudOrder, "id">) }))
+    .filter((o) => o.status === "SETTLED");
+}
+
 export async function loadCloudMenu(): Promise<CloudCategory[]> {
   const db = dbOrThrow();
   let catSnap;
@@ -1029,6 +1043,83 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
     };
     tx.set(ref, stripUndefined(updated));
     return { cleared: false as const, order: updated };
+  });
+}
+
+function isOpenDineIn(order: { type?: unknown; status?: unknown }) {
+  return order.type === "DINE_IN" && OPEN_STATUSES.includes(String(order.status));
+}
+
+/**
+ * Move a running order to a free table on the same floor. Items, status and
+ * `updatedAt` stay as they are, so the kitchen keeps its place in the queue
+ * and no ticket is printed again.
+ */
+export async function shiftCloudOrder(
+  orderId: string,
+  fromTableId: string,
+  toTableId: string
+) {
+  const db = dbOrThrow();
+  if (fromTableId === toTableId) throw new Error("Pick a different table");
+
+  const takenMessage = (name: string) => `${name || "That table"} was just taken. Pick another table.`;
+  // Transactions cannot run queries, so look for a running order first
+  const targetSnap = await getDocsFromServer(
+    query(oCol(db, "orders"), where("tableId", "==", toTableId))
+  );
+  const taken = targetSnap.docs.find((d) => isOpenDineIn(d.data()));
+  if (taken) throw new Error(takenMessage(String(taken.data().tableName || "")));
+
+  const ref = oDoc(db, "orders", orderId);
+  const toRef = oDoc(db, "tables", toTableId);
+  return runTransaction(db, async (tx) => {
+    const [snap, fromSnap, toSnap] = await Promise.all([
+      tx.get(ref),
+      tx.get(oDoc(db, "tables", fromTableId)),
+      tx.get(toRef),
+    ]);
+    if (!snap.exists()) throw new Error("Order not found");
+    const order = { id: snap.id, ...(snap.data() as Omit<CloudOrder, "id">) };
+    if (!isOpenDineIn(order)) throw new Error("This bill is already closed");
+    if (order.tableId !== fromTableId) {
+      throw new Error(`This order was already shifted to ${order.tableName || "another table"}`);
+    }
+
+    const target = toSnap.data();
+    if (!target || target.active === false || !target.areaId) {
+      throw new Error("That table is no longer available");
+    }
+    const targetName = String(target.name || "");
+    if (String(target.status || "FREE") !== "FREE") throw new Error(takenMessage(targetName));
+
+    const fromAreaId = String(fromSnap.data()?.areaId || "");
+    const [fromArea, toArea] = await Promise.all([
+      fromAreaId ? tx.get(oDoc(db, "areas", fromAreaId)) : null,
+      tx.get(oDoc(db, "areas", String(target.areaId))),
+    ]);
+    if (!toArea.exists() || toArea.data().active === false) {
+      throw new Error("That table is no longer available");
+    }
+    const fromFloor = String(fromArea?.data()?.floor || OWN_SOURCE_ID);
+    const toFloor = String(toArea.data().floor || OWN_SOURCE_ID);
+    if (fromFloor !== toFloor) {
+      throw new Error("Orders cannot shift between Sama Mandi and Sama Palace tables");
+    }
+
+    // Writing currentOrderId below makes two shifts onto one table collide,
+    // and the one that retries sees the other order here
+    const claimed = target.currentOrderId ? String(target.currentOrderId) : "";
+    if (claimed && claimed !== orderId) {
+      const other = (await tx.get(oDoc(db, "orders", claimed))).data();
+      if (other && other.tableId === toTableId && isOpenDineIn(other)) {
+        throw new Error(takenMessage(targetName));
+      }
+    }
+
+    tx.update(ref, { tableId: toTableId, tableName: targetName });
+    tx.set(toRef, { currentOrderId: orderId }, { merge: true });
+    return { ...order, tableId: toTableId, tableName: targetName };
   });
 }
 

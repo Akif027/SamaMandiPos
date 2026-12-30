@@ -1,4 +1,11 @@
-import { getSource, OWN_SOURCE_ID, SOURCES } from "./sources";
+import {
+  getSource,
+  OWN_SOURCE_ID,
+  PALACE_FLOOR,
+  PALACE_PAY,
+  payMethodLabel,
+  SOURCES,
+} from "./sources";
 
 export type ReportOrder = {
   id: string;
@@ -31,6 +38,8 @@ export type DaySummary = {
   cash: number;
   upi: number;
   card: number;
+  /** Sama Palace took the money for these bills and owes it to us */
+  palaceDue: number;
   discount: number;
   cancelled: number;
   open: number;
@@ -85,6 +94,20 @@ export type SettledBill = {
   total: number;
 };
 
+/** One bill on a Sama Palace table, settled as owed by Sama Palace */
+export type PalaceBill = {
+  id: string;
+  time: string | null;
+  orderNumber: number | null;
+  table: string;
+  items: string;
+  total: number;
+  /** Sama Palace's own items on the bill, which they keep */
+  palaceItems: number;
+  /** What Sama Palace gives us for this bill */
+  due: number;
+};
+
 const OPEN_STATUSES = ["OPEN", "KOT_SENT", "READY", "BILLED"];
 
 const toPaise = (rupees: number) => Math.round((rupees || 0) * 100);
@@ -114,6 +137,7 @@ export function buildDayReport(
     cash: 0,
     upi: 0,
     card: 0,
+    palaceDue: 0,
     discount: settled.reduce((s, o) => s + o.discount, 0),
     cancelled: orders.filter((o) => o.status === "CANCELLED").length,
     open: orders.filter((o) => OPEN_STATUSES.includes(o.status)).length,
@@ -130,8 +154,14 @@ export function buildDayReport(
   }));
   const itemSales = new Map<string, ItemSale>();
   const bills: SettledBill[] = [];
+  const palaceBills: PalaceBill[] = [];
+  const palaceIndex = SOURCES.findIndex((s) => s.id === PALACE_FLOOR);
+  let palaceDue = 0;
+  let palaceKept = 0;
 
   for (const order of settled) {
+    // Sama Palace took the money, and keeps the part for its own items
+    const palacePaid = order.payments.some((p) => p.method === PALACE_PAY);
     for (const p of order.payments) {
       if (p.method === "CASH") summary.cash += p.amount;
       if (p.method === "UPI") summary.upi += p.amount;
@@ -150,7 +180,7 @@ export function buildDayReport(
       time,
       orderNumber: order.orderNumber ?? null,
       table,
-      payMethod: order.payments.map((p) => p.method).join(" + "),
+      payMethod: order.payments.map((p) => payMethodLabel(p.method)).join(" + "),
       items: order.items
         .map(
           (i) =>
@@ -168,6 +198,7 @@ export function buildDayReport(
       const index = SOURCES.indexOf(source);
       const amount = toPaise(item.lineTotal);
       billSales[index] += amount;
+      if (palacePaid && index === palaceIndex) continue;
       totals[index].qty += item.quantity;
 
       const name = item.variantName
@@ -205,6 +236,7 @@ export function buildDayReport(
       billSales.map((v, i) => v - discounts[i])
     );
     totals.forEach((t, i) => {
+      if (palacePaid && i === palaceIndex) return;
       t.sales += billSales[i];
       t.discount += discounts[i];
       t.tax += taxes[i];
@@ -212,7 +244,29 @@ export function buildDayReport(
         t.packaging += toPaise(order.packagingFee);
       }
     });
+
+    if (palacePaid) {
+      const kept =
+        billSales[palaceIndex] - discounts[palaceIndex] + taxes[palaceIndex];
+      const due = Math.max(0, toPaise(order.total) - kept);
+      palaceKept += kept;
+      palaceDue += due;
+      palaceBills.push({
+        id: order.id,
+        time,
+        orderNumber: order.orderNumber ?? null,
+        table,
+        items: bills[bills.length - 1].items,
+        total: order.total,
+        palaceItems: kept / 100,
+        due: due / 100,
+      });
+    }
   }
+
+  summary.palaceDue = palaceDue / 100;
+  // Sama Palace's own items on its tables were never our sale
+  summary.totalSales -= palaceKept / 100;
 
   const items = [...itemSales.values()]
     .map((i) => ({ ...i, amount: i.amount / 100 }))
@@ -241,6 +295,13 @@ export function buildDayReport(
   });
 
   bills.sort((a, b) => (b.time || "").localeCompare(a.time || ""));
+  palaceBills.sort((a, b) => (a.time || "").localeCompare(b.time || ""));
 
-  return { summary, sources, topItems: items.slice(0, 10), bills };
+  return {
+    summary,
+    sources,
+    topItems: items.slice(0, 10),
+    bills,
+    palace: { due: palaceDue / 100, bills: palaceBills },
+  };
 }

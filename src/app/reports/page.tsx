@@ -1,8 +1,8 @@
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
-import { canDeleteBills, canManage, canViewReports } from "@/lib/roles";
+import { canDeleteBills, canManage, canViewInventory, canViewReports } from "@/lib/roles";
 import { AppShell } from "@/components/AppShell";
-import { ReportsPanel } from "@/components/ReportsPanel";
+import { ReportsTabs } from "@/components/ReportsTabs";
 
 export default async function ReportsPage() {
   const session = await getSession();
@@ -11,10 +11,11 @@ export default async function ReportsPage() {
 
   return (
     <AppShell user={session}>
-      <ReportsPanel
+      <ReportsTabs
         userName={session.name}
         canDeleteBills={canDeleteBills(session.role)}
         canCloseDay={canManage(session.role)}
+        canViewStock={canViewInventory(session.role)}
       />
     </AppShell>
   );
