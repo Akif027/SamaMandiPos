@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutGrid,
+  Landmark,
   ChefHat,
   Boxes,
   BarChart3,
@@ -25,6 +26,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 
 const icons = {
   "/pos": LayoutGrid,
+  "/palace": Landmark,
   "/menu": BookOpen,
   "/kitchen": ChefHat,
   "/inventory": Boxes,
@@ -114,7 +116,7 @@ export function AppShell({
         </header>
         <main
           className={
-            pathname.startsWith("/pos")
+            pathname.startsWith("/pos") || pathname.startsWith("/palace")
               ? "flex min-h-0 flex-1 flex-col overflow-hidden p-3 pb-24 md:p-4 md:pb-4"
               : "min-h-0 flex-1 overflow-y-auto p-3 pb-24 md:p-5 md:pb-5"
           }

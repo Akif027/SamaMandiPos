@@ -22,6 +22,7 @@
   "/menu/page": "app/menu/page.js",
   "/notes/page": "app/notes/page.js",
   "/page": "app/page.js",
+  "/palace/page": "app/palace/page.js",
   "/pending-payment/page": "app/pending-payment/page.js",
   "/pos/page": "app/pos/page.js",
   "/reports/page": "app/reports/page.js",

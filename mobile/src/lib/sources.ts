@@ -17,3 +17,21 @@ export function otherSourceName(id?: string | null) {
   const source = getSource(id);
   return source.id === OWN_SOURCE_ID ? "" : source.name;
 }
+
+/** Floor an area belongs to: our own tables, or tables inside Sama Palace. */
+export const PALACE_FLOOR = "SAMA_PALACE";
+
+export function isPalaceFloor(floor?: string | null) {
+  return floor === PALACE_FLOOR;
+}
+
+/**
+ * Payment method for bills on Sama Palace tables. Sama Palace takes the money
+ * from the customer, so the bill is owed to us instead of paid into our till.
+ */
+export const PALACE_PAY = "PALACE";
+
+export function payMethodLabel(method?: string | null) {
+  if (method === PALACE_PAY) return "Sama Palace";
+  return method || "-";
+}

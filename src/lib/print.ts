@@ -1,4 +1,4 @@
-import { otherSourceName } from "./sources";
+import { otherSourceName, PALACE_PAY, payMethodLabel } from "./sources";
 
 export type PrintTarget = "counter" | "kitchen";
 
@@ -216,7 +216,7 @@ ${receiptCss()}
   <div>RECEIPT NO - ${escapeHtml(receiptNo)}</div>
   <div>CUSTOMER - ${escapeHtml(customer)}</div>
   ${isTakeaway ? `<div>CUSTOMER CONTACT - ${escapeHtml(phone || "-")}</div>` : ""}
-  <div>PAYMENT MODE - ${escapeHtml((input.payMethod || "-").toLowerCase())}</div>
+  <div>PAYMENT MODE - ${escapeHtml(payMethodLabel(input.payMethod).toLowerCase())}</div>
   <div class="rule"></div>
   <div class="items">${lines}</div>
   <div class="rule"></div>
@@ -232,6 +232,8 @@ ${receiptCss()}
 export async function counterBillHtmlWithQr(
   input: Parameters<typeof counterBillHtml>[0]
 ) {
+  // Sama Palace takes the money on its tables, so our UPI QR stays off
+  if (input.payMethod === PALACE_PAY) return counterBillHtml(input);
   const { billHtmlWithPaymentQr } = await import("./paymentQr");
   return billHtmlWithPaymentQr(counterBillHtml(input));
 }

@@ -19,6 +19,7 @@ import {
 } from "firebase/firestore";
 import { getFirebaseDb, isFirebaseConfigured, OUTLET_ID } from "@/lib/firebase/client";
 import { todayBusinessDate } from "@/lib/utils";
+import { OWN_SOURCE_ID } from "@/lib/sources";
 
 export type CloudOrderItem = {
   id: string;
@@ -80,6 +81,7 @@ export type CloudArea = {
   name: string;
   sortOrder: number;
   active: boolean;
+  floor?: string;
 };
 
 export type CloudMenuVariant = {
@@ -261,6 +263,7 @@ export async function bootstrapOutletToFirebase(payload: {
     name: string;
     sortOrder: number;
     active?: boolean;
+    floor?: string;
     tables: Array<{
       id: string;
       name: string;
@@ -295,6 +298,7 @@ export async function bootstrapOutletToFirebase(payload: {
         name: area.name,
         sortOrder: area.sortOrder,
         active: area.active !== false,
+        floor: area.floor || OWN_SOURCE_ID,
       },
       { merge: true }
     );
@@ -470,6 +474,7 @@ function buildAreas(
     .map((area) => ({
       id: area.id,
       name: String(area.data.name || ""),
+      floor: String(area.data.floor || OWN_SOURCE_ID),
       tables: tableDocs
         .filter((t) => t.data.areaId === area.id && t.data.active !== false)
         .sort((a, b) => Number(a.data.sortOrder || 0) - Number(b.data.sortOrder || 0))
@@ -533,6 +538,7 @@ export async function syncCloudFloor(
     id: string;
     name: string;
     sortOrder?: number;
+    floor?: string;
     tables: Array<{ id: string; name: string; capacity: number; sortOrder?: number }>;
   }>
 ) {
@@ -557,7 +563,12 @@ export async function syncCloudFloor(
   areas.forEach((area, index) => {
     batch.set(
       oDoc(db, "areas", area.id),
-      { name: area.name, sortOrder: area.sortOrder || index + 1, active: true },
+      {
+        name: area.name,
+        sortOrder: area.sortOrder || index + 1,
+        active: true,
+        floor: area.floor || OWN_SOURCE_ID,
+      },
       { merge: true }
     );
     area.tables.forEach((table, i) => {

@@ -25,6 +25,8 @@ model Area {
   name      String
   sortOrder Int           @default(0)
   active    Boolean       @default(true)
+  // SAMA_MANDI for our own floor, SAMA_PALACE for tables inside Sama Palace
+  floor     String        @default("SAMA_MANDI")
   tables    DiningTable[]
 }
 

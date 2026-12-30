@@ -9,10 +9,11 @@ import {
   buildDayReport,
   type DaySummary,
   type ItemSale,
+  type PalaceBill,
   type SettledBill,
   type SourceSales,
 } from "@/lib/dayReport";
-import { OWN_SOURCE_ID } from "@/lib/sources";
+import { OWN_SOURCE_ID, PALACE_FLOOR } from "@/lib/sources";
 import { downloadSalesPdf } from "@/lib/salesPdf";
 import { SourceTag } from "@/components/SourceTag";
 import { Download, Trash2 } from "lucide-react";
@@ -24,6 +25,7 @@ type Report = {
   sources: SourceSales[];
   topItems: ItemSale[];
   bills: SettledBill[];
+  palace: { due: number; bills: PalaceBill[] };
 };
 
 /** Bills live in Firebase when it is configured — build the report from there. */
@@ -261,13 +263,14 @@ export function ReportsPanel({
     );
   }
 
-  const { summary, sources, topItems, bills } = report;
+  const { summary, sources, topItems, bills, palace } = report;
   const cards = [
     { label: "Total sales", value: formatCurrency(summary.totalSales) },
     { label: "Orders", value: String(summary.orderCount) },
     { label: "Cash", value: formatCurrency(summary.cash) },
     { label: "UPI", value: formatCurrency(summary.upi) },
     { label: "Card", value: formatCurrency(summary.card) },
+    { label: "Due from Sama Palace", value: formatCurrency(summary.palaceDue) },
     { label: "Discounts", value: formatCurrency(summary.discount) },
   ];
 
@@ -329,6 +332,53 @@ export function ReportsPanel({
             onDownload={() => void downloadPdf(s.id)}
           />
         ))}
+      </div>
+
+      <div className="card-surface overflow-hidden">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3">
+          <div className="space-y-1">
+            <SourceTag source={PALACE_FLOOR} />
+            <div className="font-bold">Collect from Sama Palace</div>
+            <div className="text-sm text-[var(--muted)]">
+              Bills on Sama Palace tables. Sama Palace took the money and keeps
+              its own items; the rest is yours.
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-sm text-[var(--muted)]">To collect</div>
+            <div className="text-2xl font-bold">{formatMoney(palace.due)}</div>
+          </div>
+        </div>
+        {palace.bills.length === 0 ? (
+          <div className="p-6 text-sm text-[var(--muted)]">
+            No Sama Palace table bills {viewingToday ? "today" : "on this day"}
+          </div>
+        ) : (
+          palace.bills.map((bill) => (
+            <div
+              key={bill.id}
+              className="flex items-center justify-between gap-3 border-b border-[var(--line)] px-4 py-3"
+            >
+              <div className="min-w-0">
+                <div className="font-semibold">
+                  #{bill.orderNumber ?? "-"} · {bill.table}
+                </div>
+                <div className="text-xs text-[var(--muted)]">
+                  {bill.time &&
+                    new Date(bill.time).toLocaleTimeString("en-IN", {
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}{" "}
+                  · Bill {formatMoney(bill.total)}
+                  {bill.palaceItems > 0 &&
+                    ` · Sama Palace items ${formatMoney(bill.palaceItems)}`}
+                </div>
+                <div className="text-sm text-[var(--muted)]">{bill.items}</div>
+              </div>
+              <div className="shrink-0 font-bold">{formatMoney(bill.due)}</div>
+            </div>
+          ))
+        )}
       </div>
 
       <div className="card-surface overflow-hidden">

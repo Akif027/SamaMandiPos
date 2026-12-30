@@ -58,6 +58,7 @@ export function FirebaseSyncPanel() {
           (a: {
             id: string;
             name: string;
+            floor?: string;
             tables: Array<{
               id: string;
               name: string;
@@ -71,6 +72,7 @@ export function FirebaseSyncPanel() {
           name: a.name,
           sortOrder: index + 1,
           active: true,
+          floor: a.floor,
           tables: (a.tables || []).map(
             (
               t: {

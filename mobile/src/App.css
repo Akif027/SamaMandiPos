@@ -577,6 +577,34 @@ html:not([data-theme="dark"]) .banner.bad {
   opacity: 0.55;
 }
 
+.pay-row.single {
+  grid-template-columns: 1fr;
+}
+
+.floor-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.floor-tabs button {
+  border: 0;
+  border-radius: 10px;
+  padding: 10px 6px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.floor-tabs button.active {
+  background: var(--brand);
+  color: #fff;
+}
+
 .pay-row button small {
   font-size: 0.72rem;
   font-weight: 600;

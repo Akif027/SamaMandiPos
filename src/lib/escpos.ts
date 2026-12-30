@@ -1,5 +1,5 @@
 /** ESC/POS tickets for Wi-Fi thermal printers. Same layout as the phone app. */
-import { otherSourceName } from "./sources";
+import { otherSourceName, PALACE_PAY, payMethodLabel } from "./sources";
 
 function bytes(...parts: Array<number | number[] | Uint8Array>): Uint8Array {
   const chunks: number[] = [];
@@ -165,7 +165,7 @@ export function buildBillTicket(input: {
     line(`Customer: ${input.customerName?.trim() || (isTakeaway ? "-" : "Walk-in")}`)
   );
   if (isTakeaway && input.customerPhone) parts.push(line(`Phone: ${input.customerPhone}`));
-  parts.push(line(`Pay: ${(input.payMethod || "-").toLowerCase()}`), rule());
+  parts.push(line(`Pay: ${payMethodLabel(input.payMethod).toLowerCase()}`), rule());
   for (const item of input.items) {
     parts.push(
       line(
@@ -180,7 +180,8 @@ export function buildBillTicket(input: {
   if (input.packagingFee) parts.push(line(`Packaging   ${money(input.packagingFee)}`));
   parts.push(BOLD_ON, line(`TOTAL       ${money(input.total)}`), BOLD_OFF);
   parts.push(rule(), ALIGN_CENTER, line("Thank you"));
-  if (input.qrRaster?.length) {
+  // Sama Palace takes the money on its tables, so our UPI QR stays off
+  if (input.qrRaster?.length && input.payMethod !== PALACE_PAY) {
     parts.push(bytes(LF), ALIGN_CENTER, input.qrRaster, bytes(LF));
   }
   parts.push(FEED, CUT);

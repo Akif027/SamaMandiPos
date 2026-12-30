@@ -162,6 +162,12 @@
       "namedRegex": "^/notes(?:/)?$"
     },
     {
+      "page": "/palace",
+      "regex": "^/palace(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/palace(?:/)?$"
+    },
+    {
       "page": "/pending-payment",
       "regex": "^/pending\\-payment(?:/)?$",
       "routeKeys": {},

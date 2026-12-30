@@ -54,9 +54,24 @@ export function PendingPaymentPanel() {
     setMessage("");
   }, [date]);
 
+  // Lock on every visit and when leaving, so the PIN is asked each time
   useEffect(() => {
-    void load();
-  }, [load]);
+    const lock = () =>
+      fetch("/api/pending-payment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "lock" }),
+        keepalive: true,
+      }).catch(() => undefined);
+    void lock();
+    return () => {
+      void lock();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!locked) void load();
+  }, [load, locked]);
 
   async function post(body: Record<string, unknown>) {
     setBusy(true);
@@ -101,7 +116,7 @@ export function PendingPaymentPanel() {
               if (!ok) return;
               setPin("");
               setMessage("");
-              void load();
+              setLocked(false);
             });
           }}
         >
