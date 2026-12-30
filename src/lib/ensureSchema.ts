@@ -12,6 +12,7 @@ const ADDED_COLUMNS = [
     definition: `TEXT NOT NULL DEFAULT 'SAMA_MANDI'`,
   },
   { table: "OrderItem", column: "source", definition: "TEXT" },
+  { table: "User", column: "managerOutlet", definition: "TEXT" },
   {
     table: "MenuItem",
     column: "printKitchen",

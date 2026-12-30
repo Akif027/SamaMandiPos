@@ -8,6 +8,7 @@ export type SessionUser = {
   name: string;
   role: Role;
   phone?: string | null;
+  managerOutlet?: string | null;
 };
 
 const COOKIE = "sama_session";
@@ -20,7 +21,7 @@ export async function getSession(): Promise<SessionUser | null> {
     const data = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as SessionUser;
     const user = await prisma.user.findFirst({
       where: { id: data.id, active: true },
-      select: { id: true, name: true, role: true, phone: true },
+      select: { id: true, name: true, role: true, phone: true, managerOutlet: true },
     });
     if (!user) return null;
     return { ...user, role: user.role as Role };

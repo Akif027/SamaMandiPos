@@ -62,11 +62,14 @@ function postJson(url: string, body: unknown) {
 
 export function ReportsPanel({
   userName,
+  userId,
   canDeleteBills,
   canCloseDay,
   palaceOnly = false,
 }: {
   userName: string;
+  /** The signed-in manager, checked again before they delete a bill */
+  userId?: string;
   canDeleteBills: boolean;
   canCloseDay: boolean;
   /** Managers see only the Sama Palace sections */
@@ -150,14 +153,15 @@ export function ReportsPanel({
   }
 
   /** Remove a settled bill (a mistake or a test) from today's sales. */
-  async function deleteBill(bill: SettledBill) {
+  async function deleteBill(bill: SettledBill | PalaceBill) {
     const label = `bill #${bill.orderNumber ?? "-"} (${bill.table}, ${formatMoney(bill.total)})`;
     if (!window.confirm(`Delete ${label}? It will be removed from this day's sales.`)) return;
     setBusy(true);
     setMessage("");
     try {
       if (useCloud) {
-        await deleteCloudBill(bill.id, userName);
+        if (palaceOnly && !userId) throw new Error("Please sign in again");
+        await deleteCloudBill(bill.id, userName, palaceOnly ? userId : undefined);
       } else {
         const res = await postJson("/api/orders", {
           action: "deleteBill",
@@ -220,6 +224,19 @@ export function ReportsPanel({
       {printingId === id ? "Printing…" : "Print bill"}
     </button>
   );
+
+  const deleteButton = (bill: SettledBill | PalaceBill) =>
+    canDeleteBills && (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void deleteBill(bill)}
+        className="touch-btn flex items-center gap-2 border border-[var(--line)] bg-white px-3 text-sm text-[var(--danger)] disabled:opacity-60"
+      >
+        <Trash2 size={16} />
+        Delete
+      </button>
+    );
 
   // Shown on the bill itself, since the list can be far below the top message
   const printStatus = (id: string) =>
@@ -417,6 +434,11 @@ export function ReportsPanel({
               Bills on Sama Palace tables. Sama Palace took the money and keeps
               its own items; the rest is yours.
             </div>
+            {palaceOnly && canDeleteBills && (
+              <div className="text-sm text-[var(--muted)]">
+                Delete a bill entered by mistake to take it out of the report.
+              </div>
+            )}
           </div>
           <div className="text-right">
             <div className="text-sm text-[var(--muted)]">To collect</div>
@@ -450,9 +472,10 @@ export function ReportsPanel({
                 <div className="text-sm text-[var(--muted)]">{bill.items}</div>
                 {palaceOnly && printStatus(bill.id)}
               </div>
-              <div className="ml-auto flex shrink-0 items-center gap-3">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
                 <div className="font-bold">{formatMoney(bill.due)}</div>
                 {palaceOnly && printButton(bill.id)}
+                {palaceOnly && deleteButton(bill)}
               </div>
             </div>
           ))
@@ -497,16 +520,7 @@ export function ReportsPanel({
                 <div className="ml-auto flex shrink-0 items-center gap-3">
                   <div className="font-bold">{formatMoney(bill.total)}</div>
                   {printButton(bill.id)}
-                  {canDeleteBills && (
-                    <button
-                      disabled={busy}
-                      onClick={() => void deleteBill(bill)}
-                      className="touch-btn flex items-center gap-2 border border-[var(--line)] bg-white px-3 text-sm text-[var(--danger)] disabled:opacity-60"
-                    >
-                      <Trash2 size={16} />
-                      Delete
-                    </button>
-                  )}
+                  {deleteButton(bill)}
                 </div>
               </div>
             ))

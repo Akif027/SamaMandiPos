@@ -26,7 +26,7 @@ export function subscribeStaffChanges(onChange: () => void): Unsubscribe | null 
     const key = snap.docs
       .map((d) => {
         const s = d.data();
-        return [d.id, s.name, s.phone, s.role, s.active, s.pinHash].join("|");
+        return [d.id, s.name, s.phone, s.role, s.managerOutlet, s.active, s.pinHash].join("|");
       })
       .join(",");
     if (key === last) return;

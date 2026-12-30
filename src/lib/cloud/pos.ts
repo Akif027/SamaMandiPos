@@ -16,7 +16,8 @@ import {
 } from "firebase/firestore";
 import { getFirebaseDb, isFirebaseConfigured } from "@/lib/firebase/client";
 import { todayBusinessDate } from "@/lib/utils";
-import { OWN_SOURCE_ID } from "@/lib/sources";
+import { OWN_SOURCE_ID, PALACE_PAY } from "@/lib/sources";
+import { canDeletePalaceBills } from "@/lib/roles";
 import { dbOrThrow, oCol, oDoc, rawDocs, watchCollection, type RawDoc } from "./core";
 
 export type CloudOrderItem = {
@@ -985,13 +986,31 @@ export async function settleCloudOrder(
  * Take a settled bill out of sales on every device. The record stays in
  * Firebase, marked with who deleted it. Fails when offline.
  */
-export async function deleteCloudBill(orderId: string, deletedBy: string) {
+export async function deleteCloudBill(
+  orderId: string,
+  deletedBy: string,
+  /** Set when a manager deletes. Their access is checked again here. */
+  managerId?: string
+) {
   const db = dbOrThrow();
   const ref = oDoc(db, "orders", orderId);
   await runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref);
-    if (snap.data()?.status !== "SETTLED") {
+    const [snap, staffSnap] = await Promise.all([
+      tx.get(ref),
+      managerId ? tx.get(oDoc(db, "staff", managerId)) : null,
+    ]);
+    const bill = snap.data();
+    if (bill?.status !== "SETTLED") {
       throw new Error("This bill is no longer in settled bills");
+    }
+    if (staffSnap) {
+      const staff = staffSnap.data();
+      if (!staff || staff.active === false || !canDeletePalaceBills(staff.role, staff.managerOutlet)) {
+        throw new Error("Only the Sama Palace manager can delete these bills");
+      }
+      if (bill.payMethod !== PALACE_PAY) {
+        throw new Error("You can only delete bills from Sama Palace tables");
+      }
     }
     tx.update(ref, {
       status: "DELETED",

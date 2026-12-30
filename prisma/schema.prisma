@@ -13,6 +13,7 @@ model User {
   phone     String?    @unique
   pin       String
   role      String     @default("CASHIER")
+  managerOutlet String? // SAMA_MANDI or SAMA_PALACE, for managers only
   active    Boolean    @default(true)
   createdAt DateTime   @default(now())
   orders    Order[]    @relation("OrderCashier")

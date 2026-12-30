@@ -1,4 +1,5 @@
 import type { Role } from "./types";
+import { OWN_SOURCE_ID, PALACE_FLOOR } from "./sources";
 
 export const ALL_ROLES: Role[] = ["OWNER", "MANAGER", "WAITER", "CASHIER"];
 
@@ -13,6 +14,25 @@ export function canManageStaff(role: string) {
 /** Deleting a paid bill hides money that was taken, so only the Owner can */
 export function canDeleteBills(role: string) {
   return role === "OWNER";
+}
+
+/** Which business a manager looks after. */
+export const MANAGER_OUTLETS = [
+  { id: OWN_SOURCE_ID as string, name: "Sama Mandi" },
+  { id: PALACE_FLOOR as string, name: "Sama Palace" },
+];
+
+export function isManagerOutlet(value: unknown): value is string {
+  return MANAGER_OUTLETS.some((o) => o.id === value);
+}
+
+export function managerOutletName(value?: string | null) {
+  return MANAGER_OUTLETS.find((o) => o.id === value)?.name || "";
+}
+
+/** The Sama Palace manager can delete settled bills from Sama Palace tables only. */
+export function canDeletePalaceBills(role: string, managerOutlet?: string | null) {
+  return canDeleteBills(role) || (role === "MANAGER" && managerOutlet === PALACE_FLOOR);
 }
 
 export function canEditMenu(role: string) {
@@ -56,7 +76,7 @@ export function canUseKitchen(role: string) {
 
 export function navForRole(role: string) {
   return [
-    { href: "/pos", label: "POS", show: canUsePos(role) },
+    { href: "/pos", label: "Sama Mandi", show: canUsePos(role) },
     { href: "/palace", label: "Sama Palace", show: canUsePos(role) },
     { href: "/menu", label: "Menu", show: canEditMenu(role) },
     { href: "/kitchen", label: "Kitchen", show: canUseKitchen(role) },

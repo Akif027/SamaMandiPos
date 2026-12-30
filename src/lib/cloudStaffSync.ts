@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { ALL_ROLES } from "./roles";
+import { ALL_ROLES, isManagerOutlet } from "./roles";
 import type { Role } from "./types";
 
 /**
@@ -22,6 +22,8 @@ export type SharedStaff = {
   name: string;
   phone: string;
   role: Role;
+  /** SAMA_MANDI or SAMA_PALACE for managers; empty until the Owner picks one */
+  managerOutlet: string;
   active: boolean;
   pinHash: string;
 };
@@ -53,11 +55,14 @@ async function call(url: string, init: RequestInit = {}, timeout = 8000) {
 function fromRest(d: RestDoc): SharedStaff {
   const f = d.fields || {};
   const text = (k: string) => f[k]?.stringValue || "";
+  const role = text("role") as Role;
+  const outlet = text("managerOutlet");
   return {
     id: decodeURIComponent(d.name.split("/").pop() || ""),
     name: text("name"),
     phone: text("phone"),
-    role: text("role") as Role,
+    role,
+    managerOutlet: role === "MANAGER" && isManagerOutlet(outlet) ? outlet : "",
     active: f.active?.booleanValue !== false,
     pinHash: text("pinHash"),
   };
@@ -84,6 +89,7 @@ export async function saveSharedStaff(staff: SharedStaff) {
     name: { stringValue: staff.name },
     phone: { stringValue: staff.phone },
     role: { stringValue: staff.role },
+    managerOutlet: { stringValue: staff.managerOutlet },
     active: { booleanValue: staff.active },
     pinHash: { stringValue: staff.pinHash },
   };
@@ -128,6 +134,7 @@ async function mirror(shared: SharedStaff[]) {
         u.name !== (s.name || u.name) ||
         u.phone !== (s.phone || null) ||
         u.role !== s.role ||
+        u.managerOutlet !== (s.managerOutlet || null) ||
         u.active !== s.active ||
         u.pin !== s.pinHash
       );
@@ -146,6 +153,7 @@ async function mirror(shared: SharedStaff[]) {
         name: s.name || byId.get(s.id)?.name || "Staff",
         phone: s.phone || null,
         role: s.role,
+        managerOutlet: s.managerOutlet || null,
         active: s.active,
         pin: s.pinHash,
       };

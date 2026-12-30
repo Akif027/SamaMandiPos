@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
-import { ALL_ROLES, canManageStaff, normalizePhone } from "@/lib/roles";
+import { ALL_ROLES, canManageStaff, isManagerOutlet, normalizePhone } from "@/lib/roles";
 import {
   deleteSharedStaff,
   pullSharedStaff,
@@ -14,12 +14,19 @@ import {
 } from "@/lib/cloudStaffSync";
 import type { Role } from "@/lib/types";
 
-const PUBLIC = { id: true, name: true, phone: true, role: true, active: true } as const;
+const PUBLIC = { id: true, name: true, phone: true, role: true, managerOutlet: true, active: true } as const;
 
 const fail = (error: string, status = 400) => NextResponse.json({ error }, { status });
 
 function publicUser(s: SharedStaff) {
-  return { id: s.id, name: s.name, phone: s.phone, role: s.role, active: s.active };
+  return {
+    id: s.id,
+    name: s.name,
+    phone: s.phone,
+    role: s.role,
+    managerOutlet: s.managerOutlet || null,
+    active: s.active,
+  };
 }
 
 export async function GET() {
@@ -56,23 +63,33 @@ type Body = {
   name?: string;
   phone?: string;
   role?: Role;
+  managerOutlet?: string;
   pin?: string;
   active?: boolean;
 };
 
-function checkNew({ name, phone, role, pin }: Body) {
+const PICK_OUTLET = "Choose whether this manager is for Sama Mandi or Sama Palace";
+
+/** Only managers have an outlet, so moving someone to another role clears it. */
+function nextOutlet(role: string, picked: string | undefined, current?: string | null) {
+  if (role !== "MANAGER") return "";
+  return picked ?? current ?? "";
+}
+
+function checkNew({ name, phone, role, pin, managerOutlet }: Body) {
   if (!name?.trim() || !phone?.trim() || !pin || String(pin).length < 4) {
     return "Name, phone and 4+ digit PIN required";
   }
   if (!role || !ALL_ROLES.includes(role)) return "Invalid role";
   if (role === "OWNER") return "Cannot create another Owner here";
+  if (role === "MANAGER" && !isManagerOutlet(managerOutlet)) return PICK_OUTLET;
   return "";
 }
 
 /** With Firebase, every change is saved there first and then copied here. */
 async function changeShared(body: Body) {
   const shared = await pullSharedStaff(8000, true);
-  const { action, id, name, phone, role, pin, active } = body;
+  const { action, id, name, phone, role, pin, active, managerOutlet } = body;
 
   if (action === "seedCloud") {
     // First-time setup only. Logins already in Firebase are never replaced.
@@ -84,6 +101,7 @@ async function changeShared(body: Body) {
         name: u.name,
         phone: u.phone || "",
         role: u.role as Role,
+        managerOutlet: u.managerOutlet || "",
         active: u.active,
         pinHash: u.pin,
       });
@@ -104,6 +122,7 @@ async function changeShared(body: Body) {
       name: name!.trim(),
       phone: normalized,
       role: role!,
+      managerOutlet: nextOutlet(role!, managerOutlet),
       active: true,
       pinHash: await bcrypt.hash(String(pin), 10),
     };
@@ -136,11 +155,13 @@ async function changeShared(body: Body) {
     return fail("Phone already used by another staff");
   }
   const owner = current.role === "OWNER";
+  const nextRole = role != null && !owner ? role : current.role;
   const staff: SharedStaff = {
     ...current,
     name: name != null ? name.trim() : current.name,
     phone: nextPhone,
-    role: role != null && !owner ? role : current.role,
+    role: nextRole,
+    managerOutlet: nextOutlet(nextRole, managerOutlet, current.managerOutlet),
     active: active != null && !owner ? !!active : current.active,
     pinHash: pin && String(pin).length >= 4 ? await bcrypt.hash(String(pin), 10) : current.pinHash,
   };
@@ -157,6 +178,9 @@ export async function POST(req: Request) {
 
   const body = (await req.json()) as Body;
   const { action } = body;
+  if (body.managerOutlet != null && body.managerOutlet !== "" && !isManagerOutlet(body.managerOutlet)) {
+    return fail(PICK_OUTLET);
+  }
 
   if (staffCloudEnabled) {
     try {
@@ -185,6 +209,7 @@ export async function POST(req: Request) {
         name: name!.trim(),
         phone: normalized,
         role: role!,
+        managerOutlet: nextOutlet(role!, body.managerOutlet) || null,
         pin: await bcrypt.hash(String(pin), 10),
         active: true,
       },
@@ -218,6 +243,12 @@ export async function POST(req: Request) {
         ...(name != null ? { name: name.trim() } : {}),
         ...(phone != null ? { phone: nextPhone } : {}),
         ...(role != null && current.role !== "OWNER" ? { role } : {}),
+        managerOutlet:
+          nextOutlet(
+            current.role === "OWNER" ? "OWNER" : role ?? current.role,
+            body.managerOutlet,
+            current.managerOutlet
+          ) || null,
         ...(active != null && current.role !== "OWNER" ? { active } : {}),
         ...(pin && String(pin).length >= 4
           ? { pin: await bcrypt.hash(String(pin), 10) }

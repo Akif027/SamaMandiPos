@@ -16,7 +16,7 @@ import {
   HandCoins,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { navForRole } from "@/lib/roles";
+import { managerOutletName, navForRole } from "@/lib/roles";
 import { CloudKotAutoPrint } from "@/components/CloudKotAutoPrint";
 import { CloudBillAutoPrint } from "@/components/CloudBillAutoPrint";
 import { CloudSync } from "@/components/CloudSync";
@@ -42,7 +42,7 @@ export function AppShell({
   user,
   children,
 }: {
-  user: { name: string; role: string };
+  user: { name: string; role: string; managerOutlet?: string | null };
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -62,7 +62,7 @@ export function AppShell({
     <div className="flex h-dvh flex-col overflow-hidden md:flex-row">
       <CloudKotAutoPrint />
       <CloudBillAutoPrint />
-      <CloudSync role={user.role} />
+      <CloudSync role={user.role} managerOutlet={user.managerOutlet || ""} />
       <PrintToastHost />
       <aside className="hidden w-56 shrink-0 border-r border-[var(--line)] bg-white md:flex md:flex-col">
         <div className="border-b border-[var(--line)] px-4 py-3">
@@ -92,7 +92,7 @@ export function AppShell({
         <div className="border-t border-[var(--line)] p-3">
           <div className="mb-2 px-2 text-sm font-semibold">{user.name}</div>
           <div className="mb-3 px-2 text-xs uppercase tracking-wide text-[var(--muted)]">
-            {user.role}
+            {[managerOutletName(user.managerOutlet), user.role].filter(Boolean).join(" ")}
           </div>
           <ThemeToggle className="mb-2 w-full" />
           <button

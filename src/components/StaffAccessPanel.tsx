@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ALL_ROLES } from "@/lib/roles";
+import { ALL_ROLES, MANAGER_OUTLETS, managerOutletName } from "@/lib/roles";
+import { PALACE_FLOOR } from "@/lib/sources";
+import { SourceTag } from "@/components/SourceTag";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import type { Role } from "@/lib/types";
 
@@ -10,8 +12,12 @@ type Staff = {
   name: string;
   phone: string | null;
   role: string;
+  managerOutlet?: string | null;
   active: boolean;
 };
+
+const EMPTY_FORM = { name: "", phone: "", role: "WAITER" as Role, managerOutlet: "", pin: "" };
+const OUTLET_HELP = "A Sama Palace manager can delete settled bills from Sama Palace tables in Reports.";
 
 async function postStaff(body: Record<string, unknown>) {
   try {
@@ -33,12 +39,7 @@ export function StaffAccessPanel() {
   const [message, setMessage] = useState("");
   const [syncError, setSyncError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    phone: "",
-    role: "WAITER" as Role,
-    pin: "",
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
 
   const load = useCallback(async () => {
     const res = await fetch("/api/staff");
@@ -68,9 +69,9 @@ export function StaffAccessPanel() {
         setMessage(data.error || "Could not add staff");
         return;
       }
-      setForm({ name: "", phone: "", role: "WAITER", pin: "" });
+      setForm(EMPTY_FORM);
       setMessage(
-        `Access granted to ${data.user.name} as ${data.user.role}${
+        `Access granted to ${data.user.name} as ${[managerOutletName(data.user.managerOutlet), data.user.role].filter(Boolean).join(" ")}${
           isFirebaseConfigured() ? " (synced to cloud)" : ""
         }`
       );
@@ -118,7 +119,30 @@ export function StaffAccessPanel() {
     setBusy(true);
     try {
       const { ok, data } = await postStaff({ action: "update", id: user.id, role });
-      setMessage(ok ? `${data.user.name} is now ${role}` : data.error || "Could not change role");
+      setMessage(
+        !ok
+          ? data.error || "Could not change role"
+          : role === "MANAGER"
+            ? `${data.user.name} is now MANAGER. Choose whether they manage Sama Mandi or Sama Palace`
+            : `${data.user.name} is now ${role}`
+      );
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeOutlet(user: Staff, managerOutlet: string) {
+    setBusy(true);
+    try {
+      const { ok, data } = await postStaff({ action: "update", id: user.id, managerOutlet });
+      setMessage(
+        !ok
+          ? data.error || "Could not change the manager's outlet"
+          : managerOutlet === PALACE_FLOOR
+            ? `${user.name} is now a Sama Palace manager and can delete settled Sama Palace table bills`
+            : `${user.name} is now a Sama Mandi manager and cannot delete settled bills`
+      );
       await load();
     } finally {
       setBusy(false);
@@ -185,6 +209,28 @@ export function StaffAccessPanel() {
             placeholder="4-digit login PIN"
             className="h-12 rounded-xl border border-[var(--line)] px-3"
           />
+          {form.role === "MANAGER" && (
+            <div className="space-y-1 md:col-span-2">
+              <label className="block space-y-1">
+                <span className="text-sm font-semibold">Manager of</span>
+                <select
+                  value={form.managerOutlet}
+                  onChange={(e) => setForm((f) => ({ ...f, managerOutlet: e.target.value }))}
+                  className="block h-12 w-full rounded-xl border border-[var(--line)] px-3"
+                >
+                  <option value="" disabled>
+                    Choose Sama Mandi or Sama Palace
+                  </option>
+                  {MANAGER_OUTLETS.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="text-sm text-[var(--muted)]">{OUTLET_HELP}</p>
+            </div>
+          )}
         </div>
         <button
           disabled={busy}
@@ -196,8 +242,11 @@ export function StaffAccessPanel() {
       </div>
 
       <div className="card-surface overflow-hidden">
-        <div className="border-b border-[var(--line)] px-4 py-3 font-bold">
-          Team
+        <div className="border-b border-[var(--line)] px-4 py-3">
+          <div className="font-bold">Team</div>
+          {users.some((u) => u.role === "MANAGER") && (
+            <p className="text-sm text-[var(--muted)]">{OUTLET_HELP}</p>
+          )}
         </div>
         {users.map((u) => (
           <div
@@ -207,6 +256,11 @@ export function StaffAccessPanel() {
             <div>
               <div className="font-semibold">
                 {u.name}{" "}
+                {u.role === "MANAGER" && u.managerOutlet && (
+                  <>
+                    <SourceTag source={u.managerOutlet} />{" "}
+                  </>
+                )}
                 {!u.active && (
                   <span className="text-xs text-[var(--danger)]">(disabled)</span>
                 )}
@@ -216,6 +270,24 @@ export function StaffAccessPanel() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {u.role === "MANAGER" && (
+                <select
+                  aria-label={`Outlet managed by ${u.name}`}
+                  value={u.managerOutlet || ""}
+                  disabled={busy}
+                  onChange={(e) => void changeOutlet(u, e.target.value)}
+                  className="h-10 rounded-lg border border-[var(--line)] px-2 text-sm"
+                >
+                  <option value="" disabled>
+                    Choose outlet
+                  </option>
+                  {MANAGER_OUTLETS.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               {u.role !== "OWNER" && (
                 <select
                   value={u.role}

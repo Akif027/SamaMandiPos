@@ -13,7 +13,7 @@ function sync(what: "staff" | "header") {
 }
 
 /** Keeps this PC's staff list and bill header in step with the other PCs. */
-export function CloudSync({ role }: { role: string }) {
+export function CloudSync({ role, managerOutlet = "" }: { role: string; managerOutlet?: string }) {
   const router = useRouter();
 
   useEffect(() => {
@@ -25,7 +25,7 @@ export function CloudSync({ role }: { role: string }) {
           const { user } = await res.json();
           window.dispatchEvent(new Event("sama-staff-synced"));
           if (!user) router.replace("/login");
-          else if (user.role !== role) router.refresh();
+          else if (user.role !== role || (user.managerOutlet || "") !== managerOutlet) router.refresh();
         })
         .catch(() => undefined);
     });
@@ -38,7 +38,7 @@ export function CloudSync({ role }: { role: string }) {
       unsubStaff?.();
       unsubHeader?.();
     };
-  }, [role, router]);
+  }, [role, managerOutlet, router]);
 
   return null;
 }

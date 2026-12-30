@@ -9,7 +9,8 @@ import {
 } from "@/lib/orders";
 import { todayBusinessDate } from "@/lib/utils";
 import { deductStockForOrder, restoreStockForOrder } from "@/lib/inventory";
-import { canDeleteBills } from "@/lib/roles";
+import { canDeleteBills, canDeletePalaceBills } from "@/lib/roles";
+import { PALACE_PAY } from "@/lib/sources";
 
 /** Amount typed by the cashier, or null when missing or not valid. */
 function parseAmount(value: unknown) {
@@ -558,13 +559,30 @@ export async function POST(req: Request) {
   }
 
   if (action === "deleteBill") {
-    if (!canDeleteBills(session.role)) {
-      return NextResponse.json({ error: "Only Owner can delete bills" }, { status: 403 });
+    if (!canDeletePalaceBills(session.role, session.managerOutlet)) {
+      return NextResponse.json({ error: "You are not allowed to delete bills" }, { status: 403 });
     }
     const { orderId } = body as { orderId: string };
+    const palaceOnly = !canDeleteBills(session.role);
+    if (palaceOnly) {
+      const paid = await prisma.order.findFirst({
+        where: { id: String(orderId || ""), payments: { some: { method: PALACE_PAY } } },
+        select: { id: true },
+      });
+      if (!paid) {
+        return NextResponse.json(
+          { error: "You can only delete bills from Sama Palace tables" },
+          { status: 403 }
+        );
+      }
+    }
     // Matching on SETTLED means a bill can only be deleted once
     const { count } = await prisma.order.updateMany({
-      where: { id: String(orderId || ""), status: "SETTLED" },
+      where: {
+        id: String(orderId || ""),
+        status: "SETTLED",
+        ...(palaceOnly ? { payments: { some: { method: PALACE_PAY } } } : {}),
+      },
       data: { status: "DELETED", cancelledAt: new Date(), cancelReason: "Bill deleted" },
     });
     if (!count) {
