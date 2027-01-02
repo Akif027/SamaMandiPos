@@ -51,6 +51,8 @@ export async function printKitchenFromPhone(input: {
   orderNumber: number;
   tokenNumber?: number | null;
   tableName?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
   type: string;
   items: Array<{
     name: string;

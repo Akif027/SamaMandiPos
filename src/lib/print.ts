@@ -1,4 +1,5 @@
 import { otherSourceName, PALACE_PAY, payMethodLabel } from "./sources";
+import { takeawayGuest } from "./takeawayGuest";
 
 export type PrintTarget = "counter" | "kitchen";
 
@@ -116,6 +117,8 @@ export function kitchenTicketHtml(input: {
   orderNumber: number;
   tokenNumber?: number | null;
   tableName?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
   type: string;
   items: Array<{
     name: string;
@@ -132,6 +135,7 @@ export function kitchenTicketHtml(input: {
     contact: "",
   };
   const { date, time } = nowParts();
+  const guest = takeawayGuest(input);
   const lines = input.items
     .map((i) => {
       const from = input.kitchenName ? "" : otherSourceName(i.source);
@@ -152,6 +156,8 @@ ${receiptCss()}
   <div class="row"><span>Date: ${date}</span><span>Time: ${time}</span></div>
   <div class="row"><span>${input.type === "TAKEAWAY" ? "Takeaway" : `Table: ${escapeHtml(input.tableName || "-")}`}</span><span>KOT #${input.orderNumber}</span></div>
   ${input.tokenNumber ? `<div>Token: ${input.tokenNumber}</div>` : ""}
+  ${guest.name ? `<div>Customer: ${escapeHtml(guest.name)}</div>` : ""}
+  ${guest.phone ? `<div>Phone: ${escapeHtml(guest.phone)}</div>` : ""}
   <div class="rule"></div>
   <div class="items">${lines}</div>
   ${input.notes ? `<div class="rule"></div><div>Note: ${escapeHtml(input.notes)}</div>` : ""}
@@ -191,9 +197,9 @@ export function counterBillHtml(input: {
   const { date, time } = nowParts(paidAt);
   const receiptNo = padReceiptNo(input.orderNumber, paidAt);
   const isTakeaway = input.type === "TAKEAWAY";
-  const customer =
-    input.customerName?.trim() || (isTakeaway ? "-" : "Walk-in");
-  const phone = input.customerPhone?.trim() || "";
+  const guest = takeawayGuest(input);
+  const customer = isTakeaway ? guest.name : input.customerName?.trim() || "Walk-in";
+  const phone = isTakeaway ? guest.phone : "";
 
   const lines = input.items
     .map((i) => {
@@ -218,8 +224,8 @@ ${receiptCss()}
   <div>${isTakeaway ? "<strong>TAKEAWAY</strong>" : `Table: ${escapeHtml(input.tableName || "-")}`}${input.tokenNumber ? ` · Token ${input.tokenNumber}` : ""}</div>
   <div class="rule"></div>
   <div>RECEIPT NO - ${escapeHtml(receiptNo)}</div>
-  <div>CUSTOMER - ${escapeHtml(customer)}</div>
-  ${isTakeaway ? `<div>CUSTOMER CONTACT - ${escapeHtml(phone || "-")}</div>` : ""}
+  ${customer ? `<div>CUSTOMER - ${escapeHtml(customer)}</div>` : ""}
+  ${phone ? `<div>CUSTOMER CONTACT - ${escapeHtml(phone)}</div>` : ""}
   <div>PAYMENT MODE - ${escapeHtml(payMethodLabel(input.payMethod).toLowerCase())}</div>
   <div class="rule"></div>
   <div class="items">${lines}</div>

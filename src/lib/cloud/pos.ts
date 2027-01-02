@@ -481,6 +481,7 @@ function buildAreas(areaDocs: RawDoc[], tableDocs: RawDoc[], orders: CloudOrder[
             billPrinted: running.billPrinted,
             customerName: running.customerName,
             customerPhone: running.customerPhone,
+            createdAt: running.createdAt,
             items: running.items || [],
           },
         ]

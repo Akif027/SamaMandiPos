@@ -126,6 +126,7 @@ export type FloorArea = {
       billPrinted?: boolean;
       customerName?: string | null;
       customerPhone?: string | null;
+      createdAt?: string;
       items: CloudOrderItem[];
     }>;
   }>;
@@ -453,6 +454,7 @@ function buildAreas(areaDocs: RawDoc[], tableDocs: RawDoc[], orders: CloudOrder[
             billPrinted: running.billPrinted,
             customerName: running.customerName,
             customerPhone: running.customerPhone,
+            createdAt: running.createdAt,
             items: running.items || [],
           },
         ]

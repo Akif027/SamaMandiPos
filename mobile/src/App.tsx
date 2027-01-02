@@ -42,6 +42,7 @@ import {
   savePrinterSettings,
   type BillCounter,
 } from "./lib/printerSettings";
+import { OccupancyTimer } from "./OccupancyTimer";
 import { BillCounterPicker } from "./BillCounterPicker";
 import { PrinterSettings } from "./PrinterSettings";
 import { applyTheme, readTheme, type ThemeName } from "./theme";
@@ -118,6 +119,7 @@ function applyOrderToFloor(
             discount: order.discount,
             customerName: order.customerName,
             customerPhone: order.customerPhone,
+            createdAt: order.createdAt,
             items: order.items,
           },
         ],
@@ -828,6 +830,8 @@ export default function App() {
               orderNumber: nextOrder.orderNumber,
               tokenNumber: nextOrder.tokenNumber,
               tableName: nextOrder.tableName,
+              customerName: nextOrder.customerName,
+              customerPhone: nextOrder.customerPhone,
               type: nextOrder.type,
               // Print only the lines just sent (not the whole bill)
               items: kitchenLines.map((p) => ({
@@ -1020,6 +1024,8 @@ export default function App() {
             orderNumber: live.orderNumber,
             tokenNumber: live.tokenNumber,
             tableName: live.tableName,
+            customerName: live.customerName || customerName,
+            customerPhone: live.customerPhone || customerPhone,
             type: live.type,
             items: kitchenPending,
             notes: live.notes,
@@ -1466,6 +1472,12 @@ export default function App() {
                               : "Busy"
                             : "Free"}
                         </span>
+                        {running && (
+                          <OccupancyTimer
+                            startedAt={running.createdAt}
+                            itemCount={running.items?.length || 0}
+                          />
+                        )}
                       </button>
                       {running && (
                         <button

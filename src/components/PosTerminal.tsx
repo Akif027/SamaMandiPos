@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCurrency } from "@/lib/utils";
+import { OccupancyTimer } from "@/components/OccupancyTimer";
 import {
   counterBillHtmlWithQr,
   kitchenTicketHtml,
@@ -102,6 +103,7 @@ type Table = {
     billPrinted?: boolean;
     customerName?: string | null;
     customerPhone?: string | null;
+    createdAt?: string | Date | null;
   }>;
 };
 type Area = { id: string; name: string; floor?: string; tables: Table[] };
@@ -723,6 +725,8 @@ export function PosTerminal({
     type: string;
     table?: { name?: string } | null;
     notes?: string | null;
+    customerName?: string | null;
+    customerPhone?: string | null;
     items: OrderItemRow[];
   }, onlyNew?: OrderItemRow[]) {
     const requested = onlyNew?.length ? onlyNew : order.items;
@@ -760,6 +764,8 @@ export function PosTerminal({
         orderNumber: order.orderNumber,
         tokenNumber: order.tokenNumber,
         tableName: order.table?.name || selectedTable?.name,
+        customerName: order.customerName || customerName,
+        customerPhone: order.customerPhone || customerPhone,
         type: order.type,
         items: group.items,
         notes: order.notes,
@@ -774,6 +780,8 @@ export function PosTerminal({
           orderNumber: order.orderNumber,
           tokenNumber: order.tokenNumber,
           tableName: order.table?.name || selectedTable?.name,
+          customerName: order.customerName || customerName,
+          customerPhone: order.customerPhone || customerPhone,
           type: order.type,
           items: group.items,
           notes: order.notes,
@@ -1446,11 +1454,11 @@ export function PosTerminal({
                   return (
                     <div
                       key={table.id}
-                      className={`flex min-h-[88px] flex-col items-center justify-center border-2 px-2 ${running ? "min-h-[112px] pb-1.5 pt-2" : ""} ${tableTone(table)}`}
+                      className={`flex min-h-[88px] flex-col items-center justify-center border-2 px-2 py-2 ${running ? "min-h-[118px]" : ""} ${tableTone(table)}`}
                     >
                       <button
                         onClick={() => openTable(table)}
-                        className="touch-btn flex w-full flex-1 flex-col items-center justify-center"
+                        className="flex w-full flex-1 flex-col items-center justify-center"
                       >
                         <div className="text-base font-bold">{table.name}</div>
                         {table.capacity > 0 && (
@@ -1461,6 +1469,12 @@ export function PosTerminal({
                             #{running.orderNumber || "—"} ·{" "}
                             {formatCurrency(running.total)}
                           </div>
+                        )}
+                        {running && (
+                          <OccupancyTimer
+                            startedAt={running.createdAt}
+                            itemCount={running.items?.length || 0}
+                          />
                         )}
                       </button>
                       {running && (
@@ -1475,7 +1489,7 @@ export function PosTerminal({
                               table.name
                             )
                           }
-                          className="touch-btn mt-1 rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-bold text-white disabled:opacity-50"
+                          className="table-settle-btn"
                         >
                           Settle
                         </button>

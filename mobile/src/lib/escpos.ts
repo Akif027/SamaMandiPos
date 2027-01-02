@@ -1,5 +1,6 @@
 /** Minimal ESC/POS ticket builder for 58/80mm thermal printers */
 import { otherSourceName, PALACE_PAY, payMethodLabel } from "./sources";
+import { takeawayGuest } from "./takeawayGuest";
 
 function bytes(...parts: Array<number | number[] | Uint8Array>): Uint8Array {
   const chunks: number[] = [];
@@ -59,6 +60,8 @@ export function buildKitchenTicket(input: {
   orderNumber: number;
   tokenNumber?: number | null;
   tableName?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
   type: string;
   items: Array<{
     name: string;
@@ -97,6 +100,9 @@ export function buildKitchenTicket(input: {
     )
   );
   if (input.tokenNumber) parts.push(line(`Token: ${input.tokenNumber}`));
+  const guest = takeawayGuest(input);
+  if (guest.name) parts.push(line(`Customer: ${guest.name}`));
+  if (guest.phone) parts.push(line(`Phone: ${guest.phone}`));
   parts.push(rule());
   for (const item of input.items) {
     const label = `${item.quantity} x ${item.name}${
@@ -164,12 +170,11 @@ export function buildBillTicket(input: {
     )
   );
   parts.push(line(`Bill #${input.orderNumber}`));
-  parts.push(
-    line(`Customer: ${input.customerName?.trim() || (isTakeaway ? "-" : "Walk-in")}`)
-  );
-  if (isTakeaway && input.customerPhone) {
-    parts.push(line(`Phone: ${input.customerPhone}`));
-  }
+  const guest = takeawayGuest(input);
+  const billName = isTakeaway ? guest.name : input.customerName?.trim() || "Walk-in";
+  const billPhone = isTakeaway ? guest.phone : "";
+  if (billName) parts.push(line(`Customer: ${billName}`));
+  if (billPhone) parts.push(line(`Phone: ${billPhone}`));
   parts.push(line(`Pay: ${payMethodLabel(input.payMethod).toLowerCase()}`));
   parts.push(rule());
   for (const item of input.items) {

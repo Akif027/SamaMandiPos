@@ -305,15 +305,24 @@ html:not([data-theme="dark"]) .banner.bad {
   text-align: left;
 }
 
+.table-timer {
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+}
+
 .table-settle {
   justify-self: center;
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   background: #0b5f59;
   color: #fff;
   font-weight: 800;
-  font-size: 0.78rem;
-  padding: 6px 14px;
+  font-size: 0.7rem;
+  letter-spacing: 0.03em;
+  min-height: 26px;
+  padding: 0 12px;
 }
 
 .table-tile.busy .table-settle,

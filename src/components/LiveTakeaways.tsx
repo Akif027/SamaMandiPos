@@ -95,7 +95,7 @@ export function LiveTakeaways({
                   <button
                     type="button"
                     onClick={() => onSettle(order)}
-                    className="touch-btn mt-1 rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-bold text-white"
+                    className="table-settle-btn"
                   >
                     Settle
                   </button>
