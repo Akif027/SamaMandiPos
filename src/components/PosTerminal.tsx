@@ -1477,7 +1477,7 @@ export function PosTerminal({
                           />
                         )}
                       </button>
-                      {running && (
+                      {running?.status === "BILLED" && (
                         <button
                           type="button"
                           disabled={busy}

@@ -1422,7 +1422,7 @@ export default function App() {
                             {ready ? " · Ready" : ""}
                           </span>
                         </button>
-                        {!paid && (
+                        {!paid && row.status === "BILLED" && (
                           <button
                             type="button"
                             className="table-settle"
@@ -1479,7 +1479,7 @@ export default function App() {
                           />
                         )}
                       </button>
-                      {running && (
+                      {running?.status === "BILLED" && (
                         <button
                           type="button"
                           className="table-settle"

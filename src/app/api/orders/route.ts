@@ -385,7 +385,10 @@ export async function POST(req: Request) {
     const allReady = items.every((i) => i.ready);
     const order = await prisma.order.update({
       where: { id: orderId },
-      data: { status: allReady ? "READY" : "KOT_SENT" },
+      data: {
+        status:
+          current.status === "BILLED" ? "BILLED" : allReady ? "READY" : "KOT_SENT",
+      },
       include: { items: true, table: true },
     });
     return NextResponse.json({ order });
@@ -536,9 +539,20 @@ export async function POST(req: Request) {
       packagingFee: order.packagingFee,
     });
 
+    const kitchenReady = remaining.every((row) => row.ready);
     const updated = await prisma.order.update({
       where: { id: orderId },
-      data: { subtotal, taxAmount, total },
+      data: {
+        subtotal,
+        taxAmount,
+        total,
+        status:
+          order.status === "BILLED"
+            ? kitchenReady
+              ? "READY"
+              : "KOT_SENT"
+            : order.status,
+      },
       include: { items: true, table: true },
     });
 

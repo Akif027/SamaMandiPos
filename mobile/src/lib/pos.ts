@@ -788,7 +788,14 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
         packagingFee: order.packagingFee || 0,
       }),
       // Removing the last item still cooking leaves the order ready
-      status: order.status === "KOT_SENT" && allKitchenReady({ items }) ? "READY" : order.status,
+      status:
+        order.status === "BILLED"
+          ? allKitchenReady({ items })
+            ? "READY"
+            : "KOT_SENT"
+          : order.status === "KOT_SENT" && allKitchenReady({ items })
+            ? "READY"
+            : order.status,
       billPrinted: false,
       updatedAt: Date.now(),
     };

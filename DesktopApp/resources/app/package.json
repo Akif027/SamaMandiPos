@@ -1,5 +1,5 @@
 {
   "name": "sama-mandi-pos",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "main": "electron/main.js"
 }

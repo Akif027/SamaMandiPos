@@ -91,7 +91,7 @@ export function LiveTakeaways({
                     {order.createdAt ? ` · ${time(order.createdAt)}` : ""}
                   </div>
                 </button>
-                {!isPaid && onSettle && (
+                {!isPaid && onSettle && order.status === "BILLED" && (
                   <button
                     type="button"
                     onClick={() => onSettle(order)}
