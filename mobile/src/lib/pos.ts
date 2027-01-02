@@ -65,6 +65,8 @@ export type CloudOrder = {
   payMethod?: string | null;
   /** Set when the device that settled the bill is printing it itself. */
   billPrinted?: boolean;
+  /** Counter chosen on the phone that printed or settled this bill */
+  printStation?: string | null;
   /** When a paid takeaway was handed to the customer */
   handedOverAt?: string | null;
 };
@@ -118,6 +120,10 @@ export type FloorArea = {
       tokenNumber?: number | null;
       type: string;
       discount: number;
+      packagingFee?: number;
+      subtotal?: number;
+      taxAmount?: number;
+      billPrinted?: boolean;
       customerName?: string | null;
       customerPhone?: string | null;
       items: CloudOrderItem[];
@@ -441,6 +447,10 @@ function buildAreas(areaDocs: RawDoc[], tableDocs: RawDoc[], orders: CloudOrder[
             tokenNumber: running.tokenNumber,
             type: running.type,
             discount: running.discount,
+            packagingFee: running.packagingFee,
+            subtotal: running.subtotal,
+            taxAmount: running.taxAmount,
+            billPrinted: running.billPrinted,
             customerName: running.customerName,
             customerPhone: running.customerPhone,
             items: running.items || [],
@@ -729,6 +739,7 @@ export async function addItemsToCloudOrder(
         packagingFee: packagingFee ?? (order.packagingFee || 0),
       }),
       status: sendKot ? "KOT_SENT" : order.status,
+      billPrinted: false,
       updatedAt: Date.now(),
     };
     tx.set(ref, stripUndefined(updated));
@@ -776,6 +787,7 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
       }),
       // Removing the last item still cooking leaves the order ready
       status: order.status === "KOT_SENT" && allKitchenReady({ items }) ? "READY" : order.status,
+      billPrinted: false,
       updatedAt: Date.now(),
     };
     tx.set(ref, stripUndefined(updated));
@@ -897,7 +909,7 @@ export async function settleCloudOrder(
       }),
       status: "SETTLED",
       payMethod,
-      billPrinted,
+      billPrinted: billPrinted || !!order.billPrinted,
       printStation: printStation || undefined,
       settledAt: new Date().toISOString(),
       updatedAt: Date.now(),
@@ -915,6 +927,53 @@ export async function handOverCloudTakeaway(orderId: string) {
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new Error("Order not found");
     tx.update(ref, { handedOverAt: new Date().toISOString() });
+  });
+}
+
+/** Print the guest bill without taking payment. The table stays open until Settle. */
+export async function markCloudOrderBilled(
+  orderId: string,
+  opts: {
+    discount?: number;
+    packagingFee?: number;
+    billPrinted?: boolean;
+    printStation?: string;
+    customer?: { name?: string; phone?: string };
+    seenItemIds?: string[];
+  } = {}
+) {
+  const db = dbOrThrow();
+  const ref = oDoc(db, "orders", orderId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Order not found");
+    const order = toOrder(snap);
+    if (!OPEN_STATUSES.includes(order.status)) {
+      throw new Error("This bill is already settled");
+    }
+    const items = order.items || [];
+    if (opts.seenItemIds) {
+      const seen = new Set(opts.seenItemIds);
+      if (items.length !== seen.size || items.some((i) => !seen.has(i.id))) {
+        throw new Error("This bill was just changed on another device. Check the total and print again");
+      }
+    }
+    const updated = {
+      ...order,
+      customerName: opts.customer?.name?.trim() || order.customerName || null,
+      customerPhone: opts.customer?.phone?.trim() || order.customerPhone || null,
+      ...recomputeTotals({
+        subtotal: sumLines(items),
+        discount: opts.discount ?? (order.discount || 0),
+        packagingFee: opts.packagingFee ?? (order.packagingFee || 0),
+      }),
+      status: "BILLED",
+      billPrinted: !!opts.billPrinted,
+      printStation: opts.printStation || order.printStation || undefined,
+      updatedAt: Date.now(),
+    };
+    tx.set(ref, stripUndefined(updated));
+    return updated;
   });
 }
 

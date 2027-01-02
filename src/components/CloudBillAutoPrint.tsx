@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { isFirebaseConfigured } from "@/lib/firebase/client";
 import {
   claimCloudBill,
+  subscribeBilledOrders,
   subscribeSettledOrders,
   type CloudOrder,
 } from "@/lib/cloud/pos";
@@ -21,9 +22,11 @@ import {
 // Shared across pages, so changing page mid-print neither repeats nor drops a bill
 const queueRef = { current: [] as CloudOrder[] };
 const printingRef = { current: false };
+let billedBaselined = false;
+const billedBootAt = { current: 0 };
 
 /**
- * When phone (or another device) settles an order in Firebase, print the
+ * When a phone prints a guest bill or settles an order in Firebase, print the
  * counter bill on the Windows printer — APK has no printer of its own.
  */
 export function CloudBillAutoPrint() {
@@ -45,6 +48,7 @@ export function CloudBillAutoPrint() {
     ).samaDesktop;
     if (!bridge?.isDesktop) return;
     readyRef.current = false;
+    billedBootAt.current = Date.now();
 
     const loadSettings = () => fetch("/api/settings")
       .then((r) => r.json())
@@ -77,7 +81,9 @@ export function CloudBillAutoPrint() {
         while (queueRef.current.length) {
           const seen = loadBillPrintedSeen();
           const order = queueRef.current.shift()!;
-          if (seen.has(order.id) || order.billPrinted) continue;
+          const guestBill = order.status === "BILLED";
+          if (order.billPrinted) continue;
+          if (!guestBill && seen.has(order.id)) continue;
           if (!enabledRef.current || !printsBillHere(stationRef.current, order)) {
             markBillPrinted(order.id); // another PC prints it
             continue;
@@ -186,7 +192,23 @@ export function CloudBillAutoPrint() {
       setTimeout(() => void drainQueue(), 600);
     });
 
-    return () => unsub?.();
+    const unsubBilled = subscribeBilledOrders((orders, meta) => {
+      if (!meta.fromServer) return;
+      const first = !billedBaselined;
+      billedBaselined = true;
+      for (const order of orders) {
+        if (order.billPrinted) continue;
+        // After a restart, only print guest bills from the last few seconds
+        if (first && (order.updatedAt || 0) < billedBootAt.current - 5000) continue;
+        queueRef.current.push(order);
+      }
+      if (queueRef.current.length) setTimeout(() => void drainQueue(), 600);
+    });
+
+    return () => {
+      unsub?.();
+      unsubBilled?.();
+    };
   }, []);
 
   return null;

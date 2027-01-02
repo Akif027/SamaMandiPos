@@ -16,7 +16,7 @@ import {
   markKotItemsPrinted,
   saveKotPrintedSeen,
 } from "@/lib/kotPrintSeen";
-import { needsKitchenPrint } from "@/lib/kitchenPrint";
+import { groupKitchenByOutlet, needsKitchenPrint } from "@/lib/kitchenPrint";
 import { printsKotHere, readPrintStation, type PrintStation } from "@/lib/printStation";
 
 function notify(message: string, kind: "ok" | "bad" = "bad") {
@@ -140,39 +140,51 @@ export function CloudKotAutoPrint() {
           markKotItemsPrinted(order.id, wantedIds);
           if (!items.length) continue;
 
-          const html = kitchenTicketHtml({
-            outlet: outletRef.current,
-            orderNumber: order.orderNumber,
-            tokenNumber: order.tokenNumber,
-            tableName: order.tableName,
-            type: order.type,
-            items,
-            notes: order.notes,
-          });
-
-          const result = await printHtml(
-            html,
-            printerRef.current || undefined,
-            true,
-            buildKitchenTicket({
+          const groups = groupKitchenByOutlet(items);
+          let printed = 0;
+          let lastError = "";
+          for (const group of groups) {
+            const html = kitchenTicketHtml({
               outlet: outletRef.current,
               orderNumber: order.orderNumber,
               tokenNumber: order.tokenNumber,
               tableName: order.tableName,
               type: order.type,
-              items,
+              items: group.items,
               notes: order.notes,
-            })
-          );
+              kitchenName: group.kitchenName,
+            });
 
-          if (result.ok) {
+            const result = await printHtml(
+              html,
+              printerRef.current || undefined,
+              true,
+              buildKitchenTicket({
+                outlet: outletRef.current,
+                orderNumber: order.orderNumber,
+                tokenNumber: order.tokenNumber,
+                tableName: order.tableName,
+                type: order.type,
+                items: group.items,
+                notes: order.notes,
+                kitchenName: group.kitchenName,
+              })
+            );
+            if (result.ok) printed += 1;
+            else lastError = result.error || "unknown";
+          }
+
+          if (printed) {
             notify(
-              `Kitchen KOT #${order.orderNumber} printed`,
+              printed > 1
+                ? `Kitchen KOT #${order.orderNumber} printed · ${printed} tickets`
+                : `Kitchen KOT #${order.orderNumber} printed`,
               "ok"
             );
-          } else {
+          }
+          if (lastError) {
             notify(
-              `Kitchen print failed: ${result.error || "unknown"}`,
+              `Kitchen print failed: ${lastError}`,
               "bad"
             );
           }

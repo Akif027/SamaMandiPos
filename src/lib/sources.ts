@@ -42,5 +42,6 @@ export const PALACE_PAY = "PALACE";
 
 export function payMethodLabel(method?: string | null) {
   if (method === PALACE_PAY) return "Sama Palace";
-  return method || "-";
+  if (!method || method === "UNPAID") return "Unpaid";
+  return method;
 }

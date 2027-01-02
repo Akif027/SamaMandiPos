@@ -13,6 +13,7 @@ import {
   type PrinterLink,
 } from "./printerSettings";
 import { paymentQrRaster } from "./paymentQr";
+import { groupKitchenByOutlet } from "./kitchenPrint";
 
 async function sendToPrinter(link: PrinterLink, data: Uint8Array) {
   if (link.type === "none") {
@@ -65,11 +66,17 @@ export async function printKitchenFromPhone(input: {
   if (settings.kitchen.type === "none") {
     return { printed: false as const, reason: `KOT sent to ${billCounterName(input.counter || loadBillCounter())} counter` };
   }
-  const data = buildKitchenTicket({
-    outlet: outletFromSettings(),
-    ...input,
-  });
-  await sendToPrinter(settings.kitchen, data);
+  const groups = groupKitchenByOutlet(input.items);
+  const tickets = groups.length ? groups : [{ kitchenName: "", items: input.items }];
+  for (const group of tickets) {
+    const data = buildKitchenTicket({
+      outlet: outletFromSettings(),
+      ...input,
+      items: group.items,
+      kitchenName: group.kitchenName,
+    });
+    await sendToPrinter(settings.kitchen, data);
+  }
   return { printed: true as const };
 }
 

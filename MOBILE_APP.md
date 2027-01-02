@@ -26,7 +26,7 @@ Works on mobile data or any Wi‑Fi — same live data as the PC.
 2. Set **Kitchen / KOT** and **Counter / bill** to Bluetooth or Wi‑Fi ESC/POS
 3. Pair Bluetooth printers in Android settings first, or enter Wi‑Fi printer IP (port `9100`)
 4. Use **Test kitchen print** / **Test bill print**
-5. **Send KOT** and **Print & settle** print from the phone directly
+5. **Send KOT** and **Print** print from the phone directly. Print does not settle the table; tap **Settle** on the table after the customer pays.
 
 Desktop auto-print still works if the Windows app is also open.
 

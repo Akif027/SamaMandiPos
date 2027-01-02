@@ -203,6 +203,12 @@ export async function loadOpenCloudOrders() {
   return snap.docs.map(toOrder);
 }
 
+export async function getCloudOrder(orderId: string): Promise<CloudOrder | null> {
+  const snap = await getDoc(oDoc(dbOrThrow(), "orders", orderId));
+  if (!snap.exists()) return null;
+  return toOrder(snap);
+}
+
 type MenuUpload = Array<{
   id: string;
   name: string;
@@ -469,6 +475,10 @@ function buildAreas(areaDocs: RawDoc[], tableDocs: RawDoc[], orders: CloudOrder[
             tokenNumber: running.tokenNumber,
             type: running.type,
             discount: running.discount,
+            packagingFee: running.packagingFee,
+            subtotal: running.subtotal,
+            taxAmount: running.taxAmount,
+            billPrinted: running.billPrinted,
             customerName: running.customerName,
             customerPhone: running.customerPhone,
             items: running.items || [],
@@ -611,7 +621,7 @@ export function subscribeKitchenOrders(
       const live = orders
         .filter(
           (order) =>
-            ["KOT_SENT", "READY"].includes(order.status) ||
+            ["KOT_SENT", "READY", "BILLED"].includes(order.status) ||
             (isLivePaidTakeaway(order) && !allKitchenReady(order))
         )
         .sort(byOrderNumber);
@@ -630,7 +640,22 @@ export function subscribeOpenKitchenOrders(
   if (!db) return null;
   return watchCollection(db, openOrdersQuery(db), (snap) => {
     onData(
-      snap.docs.map(toOrder).filter((o) => ["KOT_SENT", "READY"].includes(o.status)),
+      snap.docs.map(toOrder).filter((o) => ["KOT_SENT", "READY", "BILLED"].includes(o.status)),
+      { fromServer: !snap.metadata.fromCache }
+    );
+  });
+}
+
+/** Guest bills printed before payment, so the counter PC can print them. */
+export function subscribeBilledOrders(
+  onData: (orders: CloudOrder[], meta: { fromServer: boolean }) => void
+): Unsubscribe | null {
+  if (!isFirebaseConfigured()) return null;
+  const db = getFirebaseDb();
+  if (!db) return null;
+  return watchCollection(db, openOrdersQuery(db), (snap) => {
+    onData(
+      snap.docs.map(toOrder).filter((o) => o.status === "BILLED").sort(byOrderNumber),
       { fromServer: !snap.metadata.fromCache }
     );
   });
@@ -813,6 +838,8 @@ export async function addItemsToCloudOrder(
         packagingFee: packagingFee ?? (order.packagingFee || 0),
       }),
       status: sendKot ? "KOT_SENT" : order.status,
+      // New items change the bill, so a printed guest bill must be printed again
+      billPrinted: false,
       updatedAt: Date.now(),
     };
     tx.set(ref, stripUndefined(updated));
@@ -860,6 +887,7 @@ export async function removeCloudOrderItem(orderId: string, itemId: string) {
       }),
       // Removing the last item still cooking leaves the order ready
       status: order.status === "KOT_SENT" && allKitchenReady({ items }) ? "READY" : order.status,
+      billPrinted: false,
       updatedAt: Date.now(),
     };
     tx.set(ref, stripUndefined(updated));
@@ -979,12 +1007,69 @@ export async function settleCloudOrder(
       }),
       status: "SETTLED",
       payMethod,
-      billPrinted,
+      billPrinted: billPrinted || !!order.billPrinted,
       settledAt: new Date().toISOString(),
       updatedAt: Date.now(),
     };
     tx.set(ref, stripUndefined(updated));
     return updated;
+  });
+}
+
+/** Print the guest bill without taking payment. The table stays open until Settle. */
+export async function markCloudOrderBilled(
+  orderId: string,
+  opts: {
+    discount?: number;
+    packagingFee?: number;
+    billPrinted?: boolean;
+    printStation?: string;
+    customer?: { name?: string; phone?: string };
+    seenItemIds?: string[];
+  } = {}
+) {
+  const db = dbOrThrow();
+  const ref = oDoc(db, "orders", orderId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Order not found");
+    const order = toOrder(snap);
+    if (!OPEN_STATUSES.includes(order.status)) {
+      throw new Error("This bill is already settled");
+    }
+    const items = order.items || [];
+    if (opts.seenItemIds) {
+      const seen = new Set(opts.seenItemIds);
+      if (items.length !== seen.size || items.some((i) => !seen.has(i.id))) {
+        throw new Error("This bill was just changed on another device. Check the total and print again");
+      }
+    }
+    const updated = {
+      ...order,
+      customerName: opts.customer?.name?.trim() || order.customerName || null,
+      customerPhone: opts.customer?.phone?.trim() || order.customerPhone || null,
+      ...recomputeTotals({
+        subtotal: sumLines(items),
+        discount: opts.discount ?? (order.discount || 0),
+        packagingFee: opts.packagingFee ?? (order.packagingFee || 0),
+      }),
+      status: "BILLED",
+      billPrinted: !!opts.billPrinted,
+      printStation: opts.printStation || order.printStation || undefined,
+      updatedAt: Date.now(),
+    };
+    tx.set(ref, stripUndefined(updated));
+    return updated;
+  });
+}
+
+export async function setCloudBillPrinted(orderId: string, billPrinted: boolean) {
+  const db = dbOrThrow();
+  await runTransaction(db, async (tx) => {
+    const ref = oDoc(db, "orders", orderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) return;
+    tx.update(ref, { billPrinted, updatedAt: Date.now() });
   });
 }
 
@@ -997,7 +1082,8 @@ export async function claimCloudBill(orderId: string) {
   const ref = oDoc(db, "orders", orderId);
   return runTransaction(db, async (tx) => {
     const bill = (await tx.get(ref)).data();
-    if (bill?.status !== "SETTLED" || bill.billPrinted) return false;
+    if (!bill || bill.billPrinted) return false;
+    if (bill.status !== "SETTLED" && bill.status !== "BILLED") return false;
     tx.update(ref, { billPrinted: true });
     return true;
   });

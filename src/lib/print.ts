@@ -124,6 +124,7 @@ export function kitchenTicketHtml(input: {
     source?: string | null;
   }>;
   notes?: string | null;
+  kitchenName?: string | null;
 }) {
   const outlet = input.outlet || {
     name: "Sama Mandi",
@@ -133,7 +134,7 @@ export function kitchenTicketHtml(input: {
   const { date, time } = nowParts();
   const lines = input.items
     .map((i) => {
-      const from = otherSourceName(i.source);
+      const from = input.kitchenName ? "" : otherSourceName(i.source);
       return `<div class="item"><span>${i.quantity} x ${escapeHtml(i.name)}${i.variantName ? ` (${escapeHtml(i.variantName)})` : ""}${from ? ` <strong>[${escapeHtml(from)}]</strong>` : ""}</span></div>`;
     })
     .join("");
@@ -145,6 +146,7 @@ ${receiptCss()}
     <div class="title">${escapeHtml(outlet.name)}</div>
     ${outlet.address ? `<div class="sub">${escapeHtml(outlet.address)}</div>` : ""}
     ${outlet.contact ? `<div class="sub">CONTACT NO: ${escapeHtml(outlet.contact)}</div>` : ""}
+    ${input.kitchenName ? `<div class="sub"><strong>${escapeHtml(input.kitchenName)}</strong></div>` : ""}
   </div>
   <div class="rule"></div>
   <div class="row"><span>Date: ${date}</span><span>Time: ${time}</span></div>

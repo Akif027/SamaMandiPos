@@ -11,7 +11,10 @@ import { isFirebaseConfigured } from "@/lib/firebase/client";
 import {
   addItemsToCloudOrder,
   createCloudOrder,
+  getCloudOrder,
+  markCloudOrderBilled,
   removeCloudOrderItem,
+  setCloudBillPrinted,
   settleCloudOrder,
   shiftCloudOrder,
   subscribeCloudFloor,
@@ -25,7 +28,7 @@ import { cloudError } from "@/lib/cloud/core";
 import { LiveTakeaways } from "@/components/LiveTakeaways";
 import { SourceTag } from "@/components/SourceTag";
 import { ReprintBills } from "@/components/ReprintBills";
-import { needsKitchenPrint } from "@/lib/kitchenPrint";
+import { groupKitchenByOutlet, needsKitchenPrint } from "@/lib/kitchenPrint";
 import { markBillPrinted, markKotItemsPrinted } from "@/lib/kotPrintSeen";
 import { buildBillTicket, buildKitchenTicket } from "@/lib/escpos";
 import { paymentQrRaster } from "@/lib/paymentQr";
@@ -93,6 +96,12 @@ type Table = {
     type?: string;
     discount?: number;
     items: OrderItemRow[];
+    packagingFee?: number;
+    subtotal?: number;
+    taxAmount?: number;
+    billPrinted?: boolean;
+    customerName?: string | null;
+    customerPhone?: string | null;
   }>;
 };
 type Area = { id: string; name: string; floor?: string; tables: Table[] };
@@ -175,6 +184,18 @@ export function PosTerminal({
   const [payMethod, setPayMethod] = useState<PayMethod>(
     palace ? PALACE_PAY : "UPI"
   );
+  const [settleTarget, setSettleTarget] = useState<{
+    orderId: string;
+    label: string;
+    total: number;
+    itemIds: string[];
+    discount: number;
+    packagingFee: number;
+    palaceBill: boolean;
+    alreadyPrinted: boolean;
+    type: string;
+    tableName?: string | null;
+  } | null>(null);
   const [variantPicker, setVariantPicker] = useState<MenuItem | null>(null);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [shiftTargetId, setShiftTargetId] = useState<string | null>(null);
@@ -730,33 +751,46 @@ export function PosTerminal({
         if (!items.length) return;
       }
     }
-    const html = kitchenTicketHtml({
-      outlet,
-      orderNumber: order.orderNumber,
-      tokenNumber: order.tokenNumber,
-      tableName: order.table?.name || selectedTable?.name,
-      type: order.type,
-      items,
-      notes: order.notes,
-    });
-    const result = await printHtml(
-      html,
-      printers.kitchen || undefined,
-      true,
-      buildKitchenTicket({
+    const groups = groupKitchenByOutlet(items);
+    let printed = 0;
+    let lastError = "";
+    for (const group of groups) {
+      const html = kitchenTicketHtml({
         outlet,
         orderNumber: order.orderNumber,
         tokenNumber: order.tokenNumber,
         tableName: order.table?.name || selectedTable?.name,
         type: order.type,
-        items,
+        items: group.items,
         notes: order.notes,
-      })
-    );
-    if (result.ok) {
-      showToast(`Kitchen printed · KOT #${order.orderNumber}`);
-    } else {
-      showToast(result.error || "Kitchen print failed — check Settings → kitchen printer");
+        kitchenName: group.kitchenName,
+      });
+      const result = await printHtml(
+        html,
+        printers.kitchen || undefined,
+        true,
+        buildKitchenTicket({
+          outlet,
+          orderNumber: order.orderNumber,
+          tokenNumber: order.tokenNumber,
+          tableName: order.table?.name || selectedTable?.name,
+          type: order.type,
+          items: group.items,
+          notes: order.notes,
+          kitchenName: group.kitchenName,
+        })
+      );
+      if (result.ok) printed += 1;
+      else lastError = result.error || "Kitchen print failed — check Settings → kitchen printer";
+    }
+    if (printed) {
+      showToast(
+        printed > 1
+          ? `Kitchen printed · ${printed} tickets · KOT #${order.orderNumber}`
+          : `Kitchen printed · KOT #${order.orderNumber}`
+      );
+    } else if (lastError) {
+      showToast(lastError);
     }
   }
 
@@ -774,10 +808,12 @@ export function PosTerminal({
     taxAmount: number;
     packagingFee: number;
     total: number;
-  }) {
-    if (useCloud && !printers.enabled) return;
+    payMethod?: string | null;
+  }, method?: string | null) {
+    if (useCloud && !printers.enabled) return false;
     // Remember this before the printer finishes, so auto-print does not print it again
     if (order.id) markBillPrinted(order.id);
+    const paidBy = method === undefined ? order.payMethod : method;
     const html = await counterBillHtmlWithQr({
       outlet,
       orderNumber: order.orderNumber,
@@ -798,7 +834,7 @@ export function PosTerminal({
       taxAmount: order.taxAmount,
       packagingFee: order.packagingFee,
       total: order.total,
-      payMethod,
+      payMethod: paidBy || undefined,
     });
     const result = await printHtml(
       html,
@@ -824,23 +860,25 @@ export function PosTerminal({
         taxAmount: order.taxAmount,
         packagingFee: order.packagingFee,
         total: order.total,
-        payMethod,
+        payMethod: paidBy || undefined,
         qrRaster: await paymentQrRaster(),
       })
     );
-    if (!result.ok) showToast(result.error || "Bill print failed");
+    if (!result.ok) {
+      showToast(result.error || "Bill print failed");
+      return false;
+    }
+    return true;
   }
 
-  async function placeAndMaybePay(settleNow: boolean) {
+  async function placeAndMaybePay(printBillNow: boolean) {
     if (sendingRef.current) return;
     const toSend = pendingLines;
     if (!toSend.length && !activeOrderId) {
       showToast("Add items first");
       return;
     }
-    if (!toSend.length && settleNow && activeOrderId) {
-      // Pay existing order with no new items
-    } else if (!toSend.length && !settleNow) {
+    if (!toSend.length && !printBillNow) {
       showToast("Add new items for KOT");
       return;
     }
@@ -884,27 +922,19 @@ export function PosTerminal({
             })),
             packaging,
             discount,
-            !settleNow || mode === "TAKEAWAY",
+            true,
             customer
           );
           order = added.order;
           seenIds = [...seenIds, ...added.added.map((i) => i.id)];
           keepSaved(order);
-          // Pay prints the bill only. Kitchen ticket is for the KOT button, or takeaway.
-          if (!settleNow || mode === "TAKEAWAY") {
-            await printKitchen(
-              {
-                ...order,
-                table: { name: order.tableName || selectedTable?.name },
-              },
-              added.added
-            );
-          } else {
-            markKotItemsPrinted(
-              order.id,
-              added.added.map((item) => item.id)
-            );
-          }
+          await printKitchen(
+            {
+              ...order,
+              table: { name: order.tableName || selectedTable?.name },
+            },
+            added.added
+          );
         } else if (!activeOrderId && toSend.length) {
           order = await createCloudOrder({
             type: mode,
@@ -925,46 +955,42 @@ export function PosTerminal({
               unitPrice: l.unitPrice,
               quantity: l.quantity,
             })),
-            sendKot: !settleNow || mode === "TAKEAWAY",
+            sendKot: true,
           });
           seenIds = order.items.map((i) => i.id);
           keepSaved(order);
-          if (!settleNow || mode === "TAKEAWAY") {
-            await printKitchen({
-              ...order,
-              table: { name: order.tableName || selectedTable?.name },
-            });
-          } else {
-            markKotItemsPrinted(
-              order.id,
-              order.items.map((item) => item.id)
-            );
-          }
+          await printKitchen({
+            ...order,
+            table: { name: order.tableName || selectedTable?.name },
+          });
         }
 
-        if (settleNow) {
+        if (printBillNow) {
           const id = order?.id || activeOrderId;
           if (!id) {
-            showToast("No order to settle");
+            showToast("No order to print");
             return;
           }
-          const settled = await settleCloudOrder(
-            id,
-            payMethod,
-            packaging,
+          const billed = await markCloudOrderBilled(id, {
             discount,
-            printers.enabled,
+            packagingFee: packaging,
+            billPrinted: printers.enabled,
             customer,
-            seenIds
-          );
-          await printBill({
-            ...settled,
-            table: { name: settled.tableName || selectedTable?.name },
-            customerName: settled.customerName,
-            customerPhone: settled.customerPhone,
+            seenItemIds: seenIds.filter(Boolean),
           });
-          showToast(`Bill settled #${settled.orderNumber}`);
-          setPayOpen(false);
+          const printed = await printBill(
+            {
+              ...billed,
+              table: { name: billed.tableName || selectedTable?.name },
+              customerName: billed.customerName,
+              customerPhone: billed.customerPhone,
+            },
+            null
+          );
+          if (printers.enabled && !printed) {
+            await setCloudBillPrinted(billed.id, false).catch(() => undefined);
+          }
+          showToast(`Bill printed #${billed.orderNumber}`);
           backToTables();
           return;
         }
@@ -982,7 +1008,7 @@ export function PosTerminal({
       }
 
       // ---- Local SQLite fallback ----
-      let orderId = activeOrderId;
+      const orderId = activeOrderId;
       let order: {
         id: string;
         orderNumber: number;
@@ -1020,41 +1046,37 @@ export function PosTerminal({
           return;
         }
         order = added.order;
-        if (!settleNow || mode === "TAKEAWAY") {
-          await printKitchen(
-            order!,
-            toSend.map((l) => ({
-              id: l.key,
-              name: l.name,
-              source: l.source,
-              variantName: l.variantName,
-              quantity: l.quantity,
-              unitPrice: l.unitPrice,
-              printKitchen: l.printKitchen,
-            }))
-          );
-        }
+        await printKitchen(
+          order!,
+          toSend.map((l) => ({
+            id: l.key,
+            name: l.name,
+            source: l.source,
+            variantName: l.variantName,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            printKitchen: l.printKitchen,
+          }))
+        );
 
-        if (settleNow) {
-          const settleRes = await fetch("/api/orders", {
+        if (printBillNow) {
+          const billedRes = await fetch("/api/orders", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              action: "settle",
+              action: "printBill",
               orderId,
-              method: payMethod,
-              amount: order!.total,
+              discount,
               packagingFee: packaging,
             }),
           });
-          const settled = await settleRes.json();
-          if (!settleRes.ok) {
-            showToast(settled.error || "Payment failed");
+          const billed = await billedRes.json();
+          if (!billedRes.ok) {
+            showToast(billed.error || "Could not print the bill");
             return;
           }
-          await printBill(settled.order);
-          showToast(`Bill settled #${settled.order.orderNumber}`);
-          setPayOpen(false);
+          await printBill(billed.order, null);
+          showToast(`Bill printed #${billed.order.orderNumber}`);
           backToTables();
           return;
         }
@@ -1066,27 +1088,24 @@ export function PosTerminal({
         return;
       }
 
-      if (orderId && settleNow && !toSend.length) {
-        const settleRes = await fetch("/api/orders", {
+      if (orderId && printBillNow && !toSend.length) {
+        const billedRes = await fetch("/api/orders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "settle",
+            action: "printBill",
             orderId,
-            method: payMethod,
-            amount: total,
             discount,
             packagingFee: packaging,
           }),
         });
-        const settled = await settleRes.json();
-        if (!settleRes.ok) {
-          showToast(settled.error || "Payment failed");
+        const billed = await billedRes.json();
+        if (!billedRes.ok) {
+          showToast(billed.error || "Could not print the bill");
           return;
         }
-        await printBill(settled.order);
-        showToast(`Bill settled #${settled.order.orderNumber}`);
-        setPayOpen(false);
+        await printBill(billed.order, null);
+        showToast(`Bill printed #${billed.order.orderNumber}`);
         backToTables();
         return;
       }
@@ -1116,30 +1135,26 @@ export function PosTerminal({
       }
 
       order = created.order;
-      if (!settleNow || mode === "TAKEAWAY") {
-        await printKitchen(order!);
-      }
+      await printKitchen(order!);
 
-      if (settleNow) {
-        const settleRes = await fetch("/api/orders", {
+      if (printBillNow) {
+        const billedRes = await fetch("/api/orders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "settle",
+            action: "printBill",
             orderId: order!.id,
-            method: payMethod,
-            amount: order!.total,
+            discount,
             packagingFee: packaging,
           }),
         });
-        const settled = await settleRes.json();
-        if (!settleRes.ok) {
-          showToast(settled.error || "Payment failed");
+        const billed = await billedRes.json();
+        if (!billedRes.ok) {
+          showToast(billed.error || "Could not print the bill");
           return;
         }
-        await printBill(settled.order);
-        showToast(`Bill settled #${settled.order.orderNumber}`);
-        setPayOpen(false);
+        await printBill(billed.order, null);
+        showToast(`Bill printed #${billed.order.orderNumber}`);
         backToTables();
         return;
       }
@@ -1173,6 +1188,155 @@ export function PosTerminal({
     }
     return "bg-[#fef3c7] text-[#92400e] border-[#fcd34d]";
   }
+
+  function openSettle(order: {
+    id: string;
+    total: number;
+    status: string;
+    items: Array<{ id: string }>;
+    discount?: number;
+    packagingFee?: number;
+    billPrinted?: boolean;
+    type?: string;
+  }, label: string, palaceBill: boolean, tableName?: string | null) {
+    setSettleTarget({
+      orderId: order.id,
+      label,
+      total: order.total,
+      itemIds: (order.items || []).map((item) => item.id),
+      discount: order.discount || 0,
+      packagingFee: order.packagingFee || 0,
+      palaceBill,
+      alreadyPrinted: order.status === "BILLED" || !!order.billPrinted,
+      type: order.type || "DINE_IN",
+      tableName,
+    });
+    setPayMethod(palaceBill ? PALACE_PAY : "UPI");
+    setPayOpen(true);
+  }
+
+  async function confirmSettle() {
+    if (!settleTarget || sendingRef.current) return;
+    sendingRef.current = true;
+    setBusy(true);
+    try {
+      const method = settleTarget.palaceBill ? PALACE_PAY : payMethod;
+      if (useCloud) {
+        const live = await getCloudOrder(settleTarget.orderId);
+        if (!live) throw new Error("This bill is already closed");
+        const alreadyPrinted = live.status === "BILLED" || !!live.billPrinted;
+        const settled = await settleCloudOrder(
+          settleTarget.orderId,
+          method,
+          settleTarget.packagingFee,
+          settleTarget.discount,
+          alreadyPrinted || printers.enabled,
+          undefined,
+          (live.items || []).map((item) => item.id)
+        );
+        if (!alreadyPrinted) {
+          const printed = await printBill(
+            {
+              ...settled,
+              table: { name: settled.tableName || settleTarget.tableName || undefined },
+              customerName: settled.customerName,
+              customerPhone: settled.customerPhone || undefined,
+            },
+            method
+          );
+          if (printers.enabled && !printed) {
+            await setCloudBillPrinted(settled.id, false).catch(() => undefined);
+          }
+        }
+        showToast(`Bill settled #${settled.orderNumber}`);
+      } else {
+        const settleRes = await fetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "settle",
+            orderId: settleTarget.orderId,
+            method,
+            amount: settleTarget.total,
+            discount: settleTarget.discount,
+            packagingFee: settleTarget.packagingFee,
+          }),
+        });
+        const settled = await settleRes.json();
+        if (!settleRes.ok) {
+          showToast(settled.error || "Payment failed");
+          return;
+        }
+        if (!settleTarget.alreadyPrinted) {
+          await printBill(settled.order, method);
+        }
+        showToast(`Bill settled #${settled.order.orderNumber}`);
+        await loadLocal();
+      }
+      setPayOpen(false);
+      setSettleTarget(null);
+      if (screen === "order") backToTables();
+    } catch (error) {
+      showToast(useCloud ? cloudError(error, "Payment failed") : error instanceof Error ? error.message : "Payment failed");
+    } finally {
+      sendingRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  const payDialog = payOpen && settleTarget ? (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+      <div className="card-surface w-full max-w-md p-4">
+        <div className="mb-1 text-lg font-bold">
+          {settleTarget.palaceBill ? "Due from Sama Palace" : "Collect payment"}
+        </div>
+        <div className="mb-1 text-sm text-[var(--muted)]">{settleTarget.label}</div>
+        <div className="mb-4 text-3xl font-bold text-[var(--brand-dark)]">
+          {formatCurrency(settleTarget.total)}
+        </div>
+        {settleTarget.palaceBill ? (
+          <p className="mb-4 text-sm text-[var(--muted)]">
+            Sama Palace takes the money from the customer. This bill is
+            saved in Reports so you can collect it from Sama Palace.
+          </p>
+        ) : (
+          <div className="mb-4 grid grid-cols-3 gap-2">
+            {(["CASH", "UPI", "CARD"] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => setPayMethod(m)}
+                className={`touch-btn ${
+                  payMethod === m
+                    ? "bg-[var(--brand)] text-white"
+                    : "border border-[var(--line)] bg-white"
+                }`}
+              >
+                {payMethodLabel(m)}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            className="touch-btn border border-[var(--line)]"
+            onClick={() => {
+              setPayOpen(false);
+              setSettleTarget(null);
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            disabled={busy}
+            className="touch-btn bg-[var(--accent)] text-white"
+            onClick={() => void confirmSettle()}
+          >
+            Settle
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   // ---------- TABLE VIEW (PetPooja style) ----------
   if (screen === "tables") {
@@ -1254,6 +1418,14 @@ export function PosTerminal({
               paid={paidTakeaways}
               canReprint={canReprint}
               onOpen={openTakeawayOrder}
+              onSettle={(order) =>
+                openSettle(
+                  order,
+                  `Token ${order.tokenNumber || order.orderNumber}`,
+                  false,
+                  null
+                )
+              }
             />
           )}
           {palace && floorAreas.length === 0 && (!useCloud || lastSyncAt) && (
@@ -1272,22 +1444,43 @@ export function PosTerminal({
                 {area.tables.map((table) => {
                   const running = table.orders?.[0];
                   return (
-                    <button
+                    <div
                       key={table.id}
-                      onClick={() => openTable(table)}
-                      className={`touch-btn flex min-h-[88px] flex-col items-center justify-center border-2 px-2 ${tableTone(table)}`}
+                      className={`flex min-h-[88px] flex-col items-center justify-center border-2 px-2 ${running ? "min-h-[112px] pb-1.5 pt-2" : ""} ${tableTone(table)}`}
                     >
-                      <div className="text-base font-bold">{table.name}</div>
-                      {table.capacity > 0 && (
-                        <div className="text-[11px] opacity-80">{table.capacity} seats</div>
-                      )}
+                      <button
+                        onClick={() => openTable(table)}
+                        className="touch-btn flex w-full flex-1 flex-col items-center justify-center"
+                      >
+                        <div className="text-base font-bold">{table.name}</div>
+                        {table.capacity > 0 && (
+                          <div className="text-[11px] opacity-80">{table.capacity} seats</div>
+                        )}
+                        {running && (
+                          <div className="mt-1 text-[10px] font-bold">
+                            #{running.orderNumber || "—"} ·{" "}
+                            {formatCurrency(running.total)}
+                          </div>
+                        )}
+                      </button>
                       {running && (
-                        <div className="mt-1 text-[10px] font-bold">
-                          #{running.orderNumber || "—"} ·{" "}
-                          {formatCurrency(running.total)}
-                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            openSettle(
+                              running,
+                              `Table ${table.name}`,
+                              palace,
+                              table.name
+                            )
+                          }
+                          className="touch-btn mt-1 rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-bold text-white disabled:opacity-50"
+                        >
+                          Settle
+                        </button>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1295,6 +1488,8 @@ export function PosTerminal({
           ))}
 
         </div>
+
+        {payDialog}
 
         {toast && (
           <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[var(--ink)] px-4 py-2 text-sm text-white md:bottom-6">
@@ -1620,10 +1815,10 @@ export function PosTerminal({
               </button>
               <button
                 disabled={busy || cart.length === 0}
-                onClick={() => setPayOpen(true)}
+                onClick={() => void placeAndMaybePay(true)}
                 className="touch-btn bg-[var(--accent)] text-white"
               >
-                {palace ? "Settle & Print" : "Pay & Print"}
+                Print
               </button>
             </div>
           </div>
@@ -1761,55 +1956,7 @@ export function PosTerminal({
         </div>
       )}
 
-      {payOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
-          <div className="card-surface w-full max-w-md p-4">
-            <div className="mb-1 text-lg font-bold">
-              {palace ? "Due from Sama Palace" : "Collect payment"}
-            </div>
-            <div className="mb-4 text-3xl font-bold text-[var(--brand-dark)]">
-              {formatCurrency(total)}
-            </div>
-            {palace ? (
-              <p className="mb-4 text-sm text-[var(--muted)]">
-                Sama Palace takes the money from the customer. This bill is
-                saved in Reports so you can collect it from Sama Palace.
-              </p>
-            ) : (
-              <div className="mb-4 grid grid-cols-3 gap-2">
-                {(["CASH", "UPI", "CARD"] as const).map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => setPayMethod(m)}
-                    className={`touch-btn ${
-                      payMethod === m
-                        ? "bg-[var(--brand)] text-white"
-                        : "border border-[var(--line)] bg-white"
-                    }`}
-                  >
-                    {payMethodLabel(m)}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                className="touch-btn border border-[var(--line)]"
-                onClick={() => setPayOpen(false)}
-              >
-                Cancel
-              </button>
-              <button
-                disabled={busy || cart.length === 0}
-                className="touch-btn bg-[var(--accent)] text-white"
-                onClick={() => void placeAndMaybePay(true)}
-              >
-                Confirm
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {payDialog}
 
       {toast && (
         <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[var(--ink)] px-4 py-2 text-sm text-white md:bottom-6">

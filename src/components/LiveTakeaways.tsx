@@ -28,11 +28,13 @@ export function LiveTakeaways({
   paid,
   canReprint,
   onOpen,
+  onSettle,
 }: {
   open: CloudOrder[];
   paid: CloudOrder[];
   canReprint: boolean;
   onOpen: (order: CloudOrder) => void;
+  onSettle?: (order: CloudOrder) => void;
 }) {
   const [viewId, setViewId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,28 +66,41 @@ export function LiveTakeaways({
           {[...open, ...paid].map((order) => {
             const isPaid = order.status === "SETTLED";
             return (
-              <button
+              <div
                 key={order.id}
-                onClick={() => {
-                  if (!isPaid) return onOpen(order);
-                  setNote("");
-                  setViewId(order.id);
-                }}
                 className={`${tile} ${isReady(order) ? ready : cooking}`}
               >
-                <div className="text-base font-bold">{token(order)}</div>
-                <div className="text-[11px] opacity-80">
-                  #{order.orderNumber}
-                  {order.customerName ? ` · ${order.customerName}` : ""}
-                </div>
-                <div className="mt-1 text-[11px] font-bold">
-                  {formatCurrency(order.total)} · {isPaid ? "Paid" : "Unpaid"}
-                </div>
-                <div className="text-[10px] opacity-80">
-                  {isReady(order) ? "Ready" : "Preparing"}
-                  {order.createdAt ? ` · ${time(order.createdAt)}` : ""}
-                </div>
-              </button>
+                <button
+                  onClick={() => {
+                    if (!isPaid) return onOpen(order);
+                    setNote("");
+                    setViewId(order.id);
+                  }}
+                  className="flex w-full flex-1 flex-col items-center justify-center"
+                >
+                  <div className="text-base font-bold">{token(order)}</div>
+                  <div className="text-[11px] opacity-80">
+                    #{order.orderNumber}
+                    {order.customerName ? ` · ${order.customerName}` : ""}
+                  </div>
+                  <div className="mt-1 text-[11px] font-bold">
+                    {formatCurrency(order.total)} · {isPaid ? "Paid" : "Unpaid"}
+                  </div>
+                  <div className="text-[10px] opacity-80">
+                    {isReady(order) ? "Ready" : "Preparing"}
+                    {order.createdAt ? ` · ${time(order.createdAt)}` : ""}
+                  </div>
+                </button>
+                {!isPaid && onSettle && (
+                  <button
+                    type="button"
+                    onClick={() => onSettle(order)}
+                    className="touch-btn mt-1 rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-bold text-white"
+                  >
+                    Settle
+                  </button>
+                )}
+              </div>
             );
           })}
         </div>

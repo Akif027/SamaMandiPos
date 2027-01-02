@@ -295,6 +295,34 @@ html:not([data-theme="dark"]) .banner.bad {
   text-align: left;
 }
 
+.table-open {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  text-align: left;
+}
+
+.table-settle {
+  justify-self: center;
+  border: 0;
+  border-radius: 999px;
+  background: #0b5f59;
+  color: #fff;
+  font-weight: 800;
+  font-size: 0.78rem;
+  padding: 6px 14px;
+}
+
+.table-tile.busy .table-settle,
+.table-tile.ready .table-settle,
+.table-tile.paid .table-settle {
+  background: #fff;
+  color: #0b5f59;
+}
+
 .table-tile.free {
   border-color: #b7e4de;
 }

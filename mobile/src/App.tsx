@@ -7,6 +7,7 @@ import {
   getCloudOrder,
   handOverCloudTakeaway,
   markCloudKotPrinted,
+  markCloudOrderBilled,
   PAID_TAKEAWAY_MINUTES,
   removeCloudOrderItem,
   setCloudBillPrinted,
@@ -177,6 +178,14 @@ export default function App() {
   const [shiftOpen, setShiftOpen] = useState(false);
   const [shiftTargetId, setShiftTargetId] = useState<string | null>(null);
   const [shiftError, setShiftError] = useState("");
+  const [settleTarget, setSettleTarget] = useState<{
+    orderId: string;
+    label: string;
+    total: number;
+    palaceBill: boolean;
+    tableId?: string | null;
+    type: string;
+  } | null>(null);
   const cartLinesRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(false);
 
@@ -975,8 +984,8 @@ export default function App() {
     return nextOrder || order;
   }
 
-  /** Print bill on counter PC + mark settled (dine-in & takeaway). */
-  async function printAndSettle(method: string) {
+  /** Print the guest bill. Payment is collected later with Settle on the table. */
+  async function printGuestBill() {
     if (!session || busyRef.current) return;
     if (!order && !cart.length) {
       setError("Add items first");
@@ -998,16 +1007,14 @@ export default function App() {
         quantity: line.quantity,
         printKitchen: line.printKitchen,
       }));
-      // Takeaway pay still sends a kitchen ticket. Dine-in pay prints the bill only.
-      const sendKot = screen.name === "takeaway";
       const seenIds = (order?.items || []).map((item) => item.id);
       const sentIds: string[] = [];
-      const live = await ensureOrderSent(sendKot, sentIds);
-      if (!live?.id) throw new Error("No order to settle");
+      const live = await ensureOrderSent(true, sentIds);
+      if (!live?.id) throw new Error("No order to print");
 
       let kotNote = "";
       const kitchenPending = pendingKot.filter((line) => line.printKitchen !== false);
-      if (sendKot && kitchenPending.length) {
+      if (kitchenPending.length) {
         try {
           const printed = await printKitchenFromPhone({
             orderNumber: live.orderNumber,
@@ -1023,7 +1030,6 @@ export default function App() {
             : printed.reason
               ? ` · ${printed.reason}`
               : "";
-          // Tells the counter PC not to print the same ticket again
           if (printed.printed) {
             await markCloudKotPrinted(live.id, sentIds).catch(() => undefined);
           }
@@ -1034,41 +1040,36 @@ export default function App() {
         }
       }
 
-      const tableId = live.tableId;
       const phonePrintsBill = loadPrinterSettings().counter.type !== "none";
-      const settled = await settleCloudOrder(
-        live.id,
-        method,
-        packaging,
-        undefined,
-        phonePrintsBill,
-        { name: customerName, phone: customerPhone },
-        [...seenIds, ...sentIds],
-        billCounter
-      );
+      const billed = await markCloudOrderBilled(live.id, {
+        packagingFee: screen.name === "takeaway" ? packaging : undefined,
+        billPrinted: phonePrintsBill,
+        printStation: billCounter,
+        customer: { name: customerName, phone: customerPhone },
+        seenItemIds: [...seenIds, ...sentIds],
+      });
 
       let printNote = "";
       try {
         const printed = await printBillFromPhone({
-          orderNumber: settled.orderNumber,
-          tokenNumber: settled.tokenNumber,
-          tableName: settled.tableName,
-          customerName: settled.customerName,
-          customerPhone: settled.customerPhone,
-          type: settled.type,
-          items: (settled.items || []).map((i) => ({
+          orderNumber: billed.orderNumber,
+          tokenNumber: billed.tokenNumber,
+          tableName: billed.tableName,
+          customerName: billed.customerName,
+          customerPhone: billed.customerPhone,
+          type: billed.type,
+          items: (billed.items || []).map((i) => ({
             name: i.name,
             variantName: i.variantName,
             quantity: i.quantity,
             unitPrice: i.unitPrice,
             lineTotal: i.lineTotal ?? i.unitPrice * i.quantity,
           })),
-          subtotal: settled.subtotal,
-          discount: settled.discount,
-          taxAmount: settled.taxAmount,
-          packagingFee: settled.packagingFee,
-          total: settled.total,
-          payMethod: method,
+          subtotal: billed.subtotal,
+          discount: billed.discount,
+          taxAmount: billed.taxAmount,
+          packagingFee: billed.packagingFee,
+          total: billed.total,
           counter: billCounter,
         });
         printNote = printed.printed
@@ -1077,11 +1078,11 @@ export default function App() {
             ? ` · ${printed.reason}`
             : "";
         if (!printed.printed && phonePrintsBill) {
-          await setCloudBillPrinted(settled.id, false);
+          await setCloudBillPrinted(billed.id, false);
         }
       } catch (printErr) {
         if (phonePrintsBill) {
-          await setCloudBillPrinted(settled.id, false).catch(() => undefined);
+          await setCloudBillPrinted(billed.id, false).catch(() => undefined);
         }
         printNote = ` · bill print failed: ${
           printErr instanceof Error ? printErr.message : "printer error"
@@ -1090,13 +1091,95 @@ export default function App() {
 
       setOrder(null);
       setCart([]);
-      if (tableId) {
-        setAreas((prev) => clearTableOnFloor(prev, tableId));
-      }
-      setMessage(`Settled (${method})${kotNote}${printNote}`);
+      setMessage(`Bill printed · Order #${billed.orderNumber}${kotNote}${printNote}`);
       setScreen({ name: "floor" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Print & settle failed");
+      setError(err instanceof Error ? err.message : "Could not print the bill");
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function confirmSettle(method: string) {
+    if (!session || !settleTarget || busyRef.current) return;
+    if (!billCounter) {
+      setError("Choose which counter this phone is for");
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      const live = await getCloudOrder(settleTarget.orderId);
+      if (!live) throw new Error("This bill is already closed");
+      const alreadyPrinted = live.status === "BILLED" || !!live.billPrinted;
+      const phonePrintsBill = loadPrinterSettings().counter.type !== "none";
+      const settled = await settleCloudOrder(
+        live.id,
+        method,
+        live.packagingFee,
+        live.discount,
+        alreadyPrinted || phonePrintsBill,
+        { name: live.customerName || "", phone: live.customerPhone || "" },
+        (live.items || []).map((item) => item.id),
+        billCounter
+      );
+
+      let printNote = "";
+      if (!alreadyPrinted) {
+        try {
+          const printed = await printBillFromPhone({
+            orderNumber: settled.orderNumber,
+            tokenNumber: settled.tokenNumber,
+            tableName: settled.tableName,
+            customerName: settled.customerName,
+            customerPhone: settled.customerPhone,
+            type: settled.type,
+            items: (settled.items || []).map((i) => ({
+              name: i.name,
+              variantName: i.variantName,
+              quantity: i.quantity,
+              unitPrice: i.unitPrice,
+              lineTotal: i.lineTotal ?? i.unitPrice * i.quantity,
+            })),
+            subtotal: settled.subtotal,
+            discount: settled.discount,
+            taxAmount: settled.taxAmount,
+            packagingFee: settled.packagingFee,
+            total: settled.total,
+            payMethod: method,
+            counter: billCounter,
+          });
+          printNote = printed.printed
+            ? " · bill printed"
+            : printed.reason
+              ? ` · ${printed.reason}`
+              : "";
+          if (!printed.printed && phonePrintsBill) {
+            await setCloudBillPrinted(settled.id, false);
+          }
+        } catch (printErr) {
+          if (phonePrintsBill) {
+            await setCloudBillPrinted(settled.id, false).catch(() => undefined);
+          }
+          printNote = ` · bill print failed: ${
+            printErr instanceof Error ? printErr.message : "printer error"
+          }`;
+        }
+      }
+
+      if (settleTarget.tableId) {
+        setAreas((prev) => clearTableOnFloor(prev, settleTarget.tableId!));
+      }
+      setSettleTarget(null);
+      setOrder(null);
+      setCart([]);
+      setMessage(`Settled (${method})${printNote}`);
+      setScreen({ name: "floor" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Settle failed");
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -1313,23 +1396,45 @@ export default function App() {
                     const paid = row.status === "SETTLED";
                     const ready = row.status === "READY" || allKitchenReady(row);
                     return (
-                      <button
+                      <div
                         key={row.id}
-                        type="button"
                         className={`table-tile ${ready ? "ready" : paid ? "paid" : "busy"}`}
-                        onClick={() => (paid ? setViewPaidId(row.id) : openTakeawayOrder(row))}
                       >
-                        <span className="table-name">
-                          Token {row.tokenNumber || row.orderNumber}
-                        </span>
-                        <span className="table-meta">
-                          #{row.orderNumber} · {money(row.total)}
-                        </span>
-                        <span className="table-meta">
-                          {paid ? "Paid" : "Unpaid"}
-                          {ready ? " · Ready" : ""}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          className="table-open"
+                          onClick={() => (paid ? setViewPaidId(row.id) : openTakeawayOrder(row))}
+                        >
+                          <span className="table-name">
+                            Token {row.tokenNumber || row.orderNumber}
+                          </span>
+                          <span className="table-meta">
+                            #{row.orderNumber} · {money(row.total)}
+                          </span>
+                          <span className="table-meta">
+                            {paid ? "Paid" : "Unpaid"}
+                            {ready ? " · Ready" : ""}
+                          </span>
+                        </button>
+                        {!paid && (
+                          <button
+                            type="button"
+                            className="table-settle"
+                            disabled={busy}
+                            onClick={() =>
+                              setSettleTarget({
+                                orderId: row.id,
+                                label: `Token ${row.tokenNumber || row.orderNumber}`,
+                                total: row.total,
+                                palaceBill: false,
+                                type: "TAKEAWAY",
+                              })
+                            }
+                          >
+                            Settle
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -1344,27 +1449,100 @@ export default function App() {
                   const running = table.orders[0];
                   const occupied = table.status === "OCCUPIED" || !!running;
                   return (
-                    <button
+                    <div
                       key={table.id}
-                      type="button"
                       className={`table-tile ${occupied ? "busy" : "free"}`}
-                      onClick={() => openTable(table)}
                     >
-                      <span className="table-name">{table.name}</span>
-                      <span className="table-meta">
-                        {occupied
-                          ? running
-                            ? money(running.total)
-                            : "Busy"
-                          : "Free"}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        className="table-open"
+                        onClick={() => openTable(table)}
+                      >
+                        <span className="table-name">{table.name}</span>
+                        <span className="table-meta">
+                          {occupied
+                            ? running
+                              ? money(running.total)
+                              : "Busy"
+                            : "Free"}
+                        </span>
+                      </button>
+                      {running && (
+                        <button
+                          type="button"
+                          className="table-settle"
+                          disabled={busy}
+                          onClick={() =>
+                            setSettleTarget({
+                              orderId: running.id,
+                              label: `Table ${table.name}`,
+                              total: running.total,
+                              palaceBill: isPalaceFloor(shownFloor),
+                              tableId: table.id,
+                              type: "DINE_IN",
+                            })
+                          }
+                        >
+                          Settle
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
             </section>
           ))}
         </div>
+        {settleTarget && (
+          <div className="shift-overlay">
+            <div className="shift-sheet" role="dialog" aria-modal="true" aria-labelledby="settle-title">
+              <div>
+                <h3 id="settle-title">Settle {settleTarget.label}</h3>
+                <p className="hint">{money(settleTarget.total)}</p>
+              </div>
+              {settleTarget.palaceBill ? (
+                <p className="hint">
+                  Sama Palace takes the payment. This bill is saved as money to
+                  collect from Sama Palace.
+                </p>
+              ) : (
+                <div className="pay-row">
+                  {(["CASH", "UPI", "CARD"] as const).map((method) => (
+                    <button
+                      key={method}
+                      type="button"
+                      className="settle"
+                      disabled={busy}
+                      onClick={() => void confirmSettle(method)}
+                    >
+                      {method === "CASH" ? "Cash" : method === "UPI" ? "UPI" : "Card"}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="shift-actions">
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={busy}
+                  onClick={() => setSettleTarget(null)}
+                >
+                  Cancel
+                </button>
+                {settleTarget.palaceBill && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void confirmSettle(PALACE_PAY)}
+                  >
+                    Settle
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
         {viewingPaid && (
           <div className="shift-overlay">
             <div className="shift-sheet" role="dialog" aria-modal="true" aria-labelledby="paid-title">
@@ -1657,60 +1835,29 @@ export default function App() {
               {busy ? "Sending…" : "Send KOT"}
             </button>
             <div className="pay-block">
-              <h3>Print &amp; settle</h3>
+              <h3>Print bill</h3>
               {billCounter ? (
                 <p className="hint">
                   Bill prints at:{" "}
                   {loadPrinterSettings().counter.type === "none"
                     ? `${billCounterName(billCounter)} counter`
                     : printerLabel(loadPrinterSettings().counter)}
+                  . Settle the table after the customer pays.
                 </p>
               ) : (
                 <BillCounterPicker value="" onChange={chooseCounter} />
               )}
-              {palaceTable ? (
-                <div className="pay-row single">
-                  <button
-                    type="button"
-                    className="settle"
-                    disabled={busy || (!order && !cart.length)}
-                    onClick={() => void printAndSettle(PALACE_PAY)}
-                  >
-                    Print &amp; settle
-                    <small>Due from Sama Palace</small>
-                  </button>
-                </div>
-              ) : (
-                <div className="pay-row">
-                  <button
-                    type="button"
-                    className="settle"
-                    disabled={busy || (!order && !cart.length)}
-                    onClick={() => void printAndSettle("CASH")}
-                  >
-                    Print &amp; settle
-                    <small>Cash</small>
-                  </button>
-                  <button
-                    type="button"
-                    className="settle"
-                    disabled={busy || (!order && !cart.length)}
-                    onClick={() => void printAndSettle("UPI")}
-                  >
-                    Print &amp; settle
-                    <small>UPI</small>
-                  </button>
-                  <button
-                    type="button"
-                    className="settle"
-                    disabled={busy || (!order && !cart.length)}
-                    onClick={() => void printAndSettle("CARD")}
-                  >
-                    Print &amp; settle
-                    <small>Card</small>
-                  </button>
-                </div>
-              )}
+              <div className="pay-row single">
+                <button
+                  type="button"
+                  className="settle"
+                  disabled={busy || (!order && !cart.length)}
+                  onClick={() => void printGuestBill()}
+                >
+                  Print
+                  <small>Does not settle</small>
+                </button>
+              </div>
             </div>
           </div>
           </div>

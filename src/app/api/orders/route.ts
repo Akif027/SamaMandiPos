@@ -30,7 +30,7 @@ export async function GET(req: Request) {
       ...(status ? { status: status as never } : {}),
       ...(type ? { type: type as never } : {}),
       ...(kitchen === "1"
-        ? { status: { in: ["KOT_SENT", "READY"] } }
+        ? { status: { in: ["KOT_SENT", "READY", "BILLED"] } }
         : type === "TAKEAWAY"
           ? { status: { in: ["OPEN", "KOT_SENT", "READY", "BILLED"] } }
           : {}),
@@ -389,6 +389,30 @@ export async function POST(req: Request) {
       include: { items: true, table: true },
     });
     return NextResponse.json({ order });
+  }
+
+  if (action === "printBill") {
+    const orderId = String(body.orderId || "");
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { items: true, table: true },
+    });
+    if (!order || ["SETTLED", "CANCELLED"].includes(order.status)) {
+      return NextResponse.json({ error: "This bill is already closed" }, { status: 400 });
+    }
+    const packagingFee = parseAmount(body.packagingFee) ?? order.packagingFee;
+    const discount = parseAmount(body.discount) ?? order.discount;
+    const { taxAmount, total } = recomputeTotals({
+      subtotal: order.subtotal,
+      discount,
+      packagingFee,
+    });
+    const billed = await prisma.order.update({
+      where: { id: orderId },
+      data: { discount, taxAmount, packagingFee, total, status: "BILLED" },
+      include: { items: true, table: true },
+    });
+    return NextResponse.json({ order: billed });
   }
 
   if (action === "settle") {

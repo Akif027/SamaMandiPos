@@ -67,6 +67,7 @@ export function buildKitchenTicket(input: {
     source?: string | null;
   }>;
   notes?: string | null;
+  kitchenName?: string | null;
 }): Uint8Array {
   const outlet = input.outlet || { name: "Sama Mandi" };
   const now = new Date();
@@ -81,6 +82,7 @@ export function buildKitchenTicket(input: {
   ];
   if (outlet.address) parts.push(line(outlet.address));
   if (outlet.contact) parts.push(line(`Tel: ${outlet.contact}`));
+  if (input.kitchenName) parts.push(BOLD_ON, line(input.kitchenName), BOLD_OFF);
   parts.push(rule(), ALIGN_LEFT, BOLD_ON, line("KITCHEN KOT"), BOLD_OFF);
   parts.push(
     line(
@@ -101,7 +103,7 @@ export function buildKitchenTicket(input: {
       item.variantName ? ` (${item.variantName})` : ""
     }`;
     parts.push(BOLD_ON, line(label), BOLD_OFF);
-    const from = otherSourceName(item.source);
+    const from = input.kitchenName ? "" : otherSourceName(item.source);
     if (from) parts.push(line(`  [${from}]`));
   }
   if (input.notes) {
